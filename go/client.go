@@ -75,6 +75,9 @@ func newClient(opts ClientOptions, defaultPort int) (*Client, error) {
 	if opts.Host == "" {
 		return nil, fmt.Errorf("apnskit: no APNs server address specified")
 	}
+	if opts.Port < 0 || opts.Port > 65535 {
+		return nil, fmt.Errorf("apnskit: Port must be between 1 and 65535 (0 uses the default)")
+	}
 	if opts.SigningKey == nil && opts.ClientCredentials == nil {
 		return nil, fmt.Errorf("apnskit: provide a signing key or TLS credentials")
 	}

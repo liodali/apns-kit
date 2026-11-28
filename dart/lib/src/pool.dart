@@ -2,6 +2,7 @@
 library;
 
 import 'dart:async';
+import 'dart:math';
 
 import 'connection.dart';
 import 'errors.dart';
@@ -9,6 +10,15 @@ import 'logger.dart';
 
 const _minConnectDelay = Duration(seconds: 1);
 const _maxConnectDelay = Duration(seconds: 60);
+
+/// Bounded "equal jitter": the result is in [d/2, d], spreading synchronized
+/// reconnect bursts (X2).
+Duration jitterConnectDelay(Duration d) {
+  if (d <= Duration.zero) return d;
+  final half = d ~/ 2;
+  final extraMs = Random().nextInt((d - half).inMilliseconds + 1);
+  return half + Duration(milliseconds: extraMs);
+}
 
 /// A bounded pool of connections to the APNs gateway. While below capacity,
 /// every acquisition opens a new connection; once full, acquisitions are spread
@@ -101,7 +111,7 @@ class ApnsConnectionPool {
             if (!completer.isCompleted) completer.complete();
           }
 
-          timer = Timer(delay, wake);
+          timer = Timer(jitterConnectDelay(delay), wake);
           _pendingDelays.add(wake);
           return completer.future;
         });

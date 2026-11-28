@@ -2,6 +2,7 @@ package apnskit
 
 import (
 	"context"
+	"math/rand"
 	"sync"
 	"time"
 )
@@ -85,9 +86,10 @@ func (p *pool) create(ctx context.Context) (*connection, error) {
 	p.mu.Unlock()
 
 	if delay > 0 {
-		p.logger.Debug("delaying connection attempt", "delay", delay)
+		sleepFor := jitterDelay(delay)
+		p.logger.Debug("delaying connection attempt", "delay", sleepFor)
 		select {
-		case <-time.After(delay):
+		case <-time.After(sleepFor):
 		case <-ctx.Done():
 			p.mu.Lock()
 			p.pending--
@@ -133,6 +135,16 @@ func nextDelay(delay time.Duration) time.Duration {
 		return maxConnectDelay
 	}
 	return doubled
+}
+
+// jitterDelay applies bounded "equal jitter" to a reconnect backoff: the result
+// is in [d/2, d], spreading synchronized reconnect bursts (X2).
+func jitterDelay(d time.Duration) time.Duration {
+	if d <= 0 {
+		return d
+	}
+	half := d / 2
+	return half + time.Duration(rand.Int63n(int64(d-half)+1))
 }
 
 func (p *pool) pick() *connection {

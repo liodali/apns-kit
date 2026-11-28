@@ -284,3 +284,12 @@ async fn socket_factory_is_used() {
     client.close().await;
     e.server.stop();
 }
+
+// X6: an invalid port is rejected.
+#[tokio::test]
+async fn invalid_port_rejected() {
+    let env = env(false, vec![]).await;
+    let mut opts = env.opts();
+    opts.port = Some(0);
+    assert!(Client::new(opts).is_err());
+}

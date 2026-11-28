@@ -158,6 +158,10 @@ abstract class ApnsHttp2Client {
       throw ArgumentError.value(options.concurrentConnections,
           'concurrentConnections', 'Must be a positive integer');
     }
+    final port = options.port;
+    if (port != null && (port < 1 || port > 65535)) {
+      throw ArgumentError.value(port, 'port', 'Must be between 1 and 65535');
+    }
   }
 
   static ApnsConnectionPool _buildPool(ApnsHttp2ClientOptions options, int defaultPort) {

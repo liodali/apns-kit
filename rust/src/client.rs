@@ -85,6 +85,9 @@ impl Client {
         if opts.host.is_empty() {
             return Err(Error::InvalidArgument("no APNs server address specified".into()));
         }
+        if opts.port == Some(0) {
+            return Err(Error::InvalidArgument("port must be between 1 and 65535".into()));
+        }
         if opts.signing_key.is_none() && opts.client_credentials.is_none() {
             return Err(Error::InvalidArgument("provide a signing key or TLS credentials".into()));
         }

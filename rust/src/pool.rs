@@ -7,6 +7,8 @@ use std::time::Duration;
 
 use tokio::sync::Notify;
 
+use rand::Rng;
+
 use crate::connection::{Connection, ConnectionOptions};
 use crate::error::{Error, Result};
 
@@ -131,7 +133,7 @@ impl Pool {
     async fn dial(&self, delay: Duration) -> Result<Arc<Connection>> {
         let _reservation = Reservation(self);
         if !delay.is_zero() {
-            tokio::time::sleep(delay).await;
+            tokio::time::sleep(jitter(delay)).await;
         }
         let result = (self.connect)().await;
 
@@ -203,6 +205,17 @@ fn next_delay(delay: Duration) -> Duration {
     } else {
         doubled
     }
+}
+
+/// Bounded "equal jitter": the result is in [delay/2, delay], spreading
+/// synchronized reconnect bursts (X2).
+fn jitter(delay: Duration) -> Duration {
+    if delay.is_zero() {
+        return delay;
+    }
+    let half = delay / 2;
+    let extra_ms = rand::thread_rng().gen_range(0..=(delay - half).as_millis() as u64);
+    half + Duration::from_millis(extra_ms)
 }
 
 #[cfg(test)]
@@ -429,5 +442,16 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(400)).await;
         assert!(!conn.usable(), "idle connection must expire without new traffic (R5)");
         server.stop();
+    }
+
+    /// X2: reconnect jitter stays within [d/2, d].
+    #[test]
+    fn jitter_stays_within_bounds() {
+        let d = Duration::from_secs(1);
+        for _ in 0..1000 {
+            let j = jitter(d);
+            assert!(j >= d / 2 && j <= d, "jitter out of bounds: {j:?}");
+        }
+        assert_eq!(jitter(Duration::ZERO), Duration::ZERO);
     }
 }
