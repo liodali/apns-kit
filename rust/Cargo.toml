@@ -1,0 +1,27 @@
+[package]
+name = "apns-kit"
+version = "0.1.0"
+edition = "2021"
+description = "An HTTP/2 Apple Push Notification service (APNs) client with Live Activities, broadcast push and channel management. The Rust port of apns-kit (design inspired by Pushy; not a fork)."
+license = "MIT"
+repository = "https://github.com/liodali/apns-kit"
+
+[dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync"] }
+h2 = "0.4"
+http = "1"
+bytes = "1"
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "ring"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+rustls-pemfile = "2"
+webpki-roots = "0.26"
+p256 = { version = "0.13", features = ["ecdsa", "pkcs8"] }
+base64 = "0.22"
+serde_json = "1"
+rand = "0.8"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["full"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "ring"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+rustls-pemfile = "2"

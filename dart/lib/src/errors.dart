@@ -1,0 +1,79 @@
+/// Errors raised by apns_kit.
+///
+/// A `Future` returned by `ApnsClient.sendNotification` completes with an error
+/// only when the request did not complete. Failures known not to have been
+/// processed are retried automatically; [StreamClosedBeforeReplyError] means
+/// the request was submitted but no reply arrived — APNs may have processed it,
+/// so resending may duplicate delivery. Notifications the gateway rejects
+/// complete normally with `accepted: false`.
+library;
+
+/// Base class for errors raised by this library.
+class ApnsError implements Exception {
+  final String message;
+  final Object? cause;
+
+  ApnsError(this.message, {this.cause});
+
+  @override
+  String toString() => '$runtimeType: $message';
+}
+
+/// Raised when sending a notification through a client that has been closed.
+class ClientClosedError extends ApnsError {
+  ClientClosedError()
+      : super('Client has been closed and can no longer send push notifications.');
+}
+
+/// Raised when the connection pool has been closed and no more connections may
+/// be acquired.
+class PoolClosedError extends ApnsError {
+  PoolClosedError()
+      : super('Connection pool has closed and no more connections may be acquired.');
+}
+
+/// Raised when a connection could not be established within the configured
+/// connection timeout.
+class ConnectionTimeoutError extends ApnsError {
+  ConnectionTimeoutError(Duration timeout)
+      : super('Timed out after ${timeout.inMilliseconds} ms while connecting to '
+            'the APNs server.');
+}
+
+/// Raised when an HTTP/2 stream (or its connection) closed after the request
+/// was submitted but before the APNs server replied. The outcome is ambiguous:
+/// APNs may have processed the request, so resending may duplicate delivery.
+/// The client never retries these automatically.
+class StreamClosedBeforeReplyError extends ApnsError {
+  StreamClosedBeforeReplyError({super.cause})
+      : super('Stream closed before a reply was received.');
+}
+
+/// Raised internally when the server refuses a stream (RST_STREAM
+/// REFUSED_STREAM); the client retries these.
+class RefusedStreamError extends ApnsError {
+  RefusedStreamError()
+      : super('The APNs server refused the stream before processing it.');
+}
+
+/// Raised when a connection can no longer accept new streams; nothing was sent,
+/// so the client retries elsewhere.
+class ConnectionNotUsableError extends ApnsError {
+  ConnectionNotUsableError()
+      : super('Connection is closing and can no longer send notifications.');
+}
+
+/// Raised when APNs rejects a channel management request. Handling depends on
+/// the status: 400/403/404/405/410/413 rejections are permanent for the
+/// unchanged request (fix the request or credentials first); 429 means
+/// throttling (back off, then retry); 500 and 503 are transient service
+/// failures (retry later). Don't retry other rejections unchanged.
+class ChannelManagementError extends ApnsError {
+  final int statusCode;
+  final String? reason;
+  final String? apnsRequestId;
+
+  ChannelManagementError(this.statusCode, this.reason, this.apnsRequestId)
+      : super('APNs rejected the channel management request with status '
+            '$statusCode${reason != null ? ' ($reason)' : ''}.');
+}

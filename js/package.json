@@ -1,0 +1,53 @@
+{
+  "name": "apns-kit",
+  "version": "0.1.0",
+  "description": "An HTTP/2 Apple Push Notification service (APNs) client for Bun and Node.js, with zero runtime dependencies. The JavaScript reference port of apns-kit, with first-class Live Activities, broadcast push and channel management.",
+  "keywords": [
+    "apns",
+    "apple",
+    "push",
+    "push-notifications",
+    "ios",
+    "http2",
+    "bun",
+    "node",
+    "live-activities",
+    "pushy"
+  ],
+  "license": "MIT",
+  "author": "MedAliHaBloomwell",
+  "contributors": [
+    "Jon Chambers (original Pushy for Java, https://github.com/jchambers/pushy)"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/liodali/apns-kit.git"
+  },
+  "homepage": "https://github.com/liodali/apns-kit#readme",
+  "bugs": {
+    "url": "https://github.com/liodali/apns-kit/issues"
+  },
+  "type": "module",
+  "main": "./src/index.js",
+  "module": "./src/index.js",
+  "exports": {
+    ".": "./src/index.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE"
+  ],
+  "sideEffects": false,
+  "engines": {
+    "node": ">=18.0.0",
+    "bun": ">=1.2.0"
+  },
+  "scripts": {
+    "test": "bun test",
+    "test:node": "node --test test/node/esm.e2e.mjs test/node/cjs.e2e.cjs",
+    "check": "bun test && bun run test:node",
+    "gen:test-certs": "./scripts/gen-test-certs.sh"
+  }
+}

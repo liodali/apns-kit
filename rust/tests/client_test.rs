@@ -1,0 +1,286 @@
+use apns_kit::*;
+use std::collections::HashMap;
+use std::time::Duration;
+
+const TOPIC: &str = "com.example.app";
+
+fn device_token() -> String { "a".repeat(64) }
+fn unregistered_token() -> String { "b".repeat(64) }
+
+struct Env {
+    server: MockServer,
+    host: String,
+    port: u16,
+    key: SigningKey,
+    ca: Vec<u8>,
+}
+
+async fn env(request_client_cert: bool, channels: Vec<MockBroadcastChannel>) -> Env {
+    let server_pem = std::fs::read("tests/certs/server.pem").unwrap();
+    let server_key = std::fs::read("tests/certs/server.key").unwrap();
+    let ca = std::fs::read("tests/certs/ca.pem").unwrap();
+    let key = SigningKey::load_pkcs8_file("tests/certs/AuthKey_TESTKEY123.p8", "TEAMID1234", "TESTKEY123").unwrap();
+
+    let mut device_tokens = HashMap::new();
+    device_tokens.insert(TOPIC.to_string(), vec![device_token()]);
+    let mut expired = HashMap::new();
+    expired.insert(unregistered_token(), 1700000000000i64);
+
+    let server = MockServer::start(MockServerOptions {
+        server_certificate_pem: server_pem,
+        server_private_key_pem: server_key,
+        request_client_certificate: request_client_cert,
+        client_ca_pem: vec![ca.clone()],
+        tls_topic: Some(TOPIC.into()),
+        device_tokens_by_topic: device_tokens,
+        expiration_timestamps_by_device_token: expired,
+        verification_keys: vec![MockVerificationKey { key: key.verification_key(), topics: vec![TOPIC.into()] }],
+        broadcast_channels: channels,
+    }).await.unwrap();
+
+    let addr = server.addr();
+    Env { server, host: addr.ip().to_string(), port: addr.port(), key, ca }
+}
+
+impl Env {
+    fn opts(&self) -> ClientOptions {
+        ClientOptions {
+            host: self.host.clone(),
+            port: Some(self.port),
+            signing_key: Some(self.key.clone()),
+            trusted_server_certificates: vec![self.ca.clone()],
+            close_after_idle: Some(Duration::ZERO),
+            ..Default::default()
+        }
+    }
+}
+
+#[tokio::test]
+async fn accepts() {
+    let e = env(false, vec![]).await;
+    let client = Client::new(e.opts()).unwrap();
+    let resp = client.send_notification(&Notification {
+        token: device_token(), topic: TOPIC.into(), push_type: Some(PushType::Alert),
+        payload: PayloadBuilder::new().alert_body("Hello").build(),
+        ..Default::default()
+    }).await.unwrap();
+    assert!(resp.accepted);
+    assert_eq!(resp.status_code, 200);
+    assert!(resp.apns_id.is_some());
+    client.close().await;
+    e.server.stop();
+}
+
+#[tokio::test]
+async fn echoes_apns_id() {
+    let e = env(false, vec![]).await;
+    let client = Client::new(e.opts()).unwrap();
+    let id = "123e4567-e89b-12d3-a456-4266554400a0";
+    let resp = client.send_notification(&Notification {
+        token: device_token(), topic: TOPIC.into(), payload: "{}".into(),
+        apns_id: Some(id.into()), ..Default::default()
+    }).await.unwrap();
+    assert_eq!(resp.apns_id.as_deref(), Some(id));
+    client.close().await;
+    e.server.stop();
+}
+
+#[tokio::test]
+async fn rejections() {
+    let e = env(false, vec![]).await;
+    let client = Client::new(e.opts()).unwrap();
+    let resp = client.send_notification(&Notification {
+        token: "c".repeat(64), topic: TOPIC.into(), payload: "{}".into(), ..Default::default()
+    }).await.unwrap();
+    assert!(!resp.accepted);
+    assert_eq!(resp.rejection_reason.as_deref(), Some("DeviceTokenNotForTopic"));
+
+    let resp = client.send_notification(&Notification {
+        token: "not-a-token".into(), topic: TOPIC.into(), payload: "{}".into(), ..Default::default()
+    }).await.unwrap();
+    assert_eq!(resp.rejection_reason.as_deref(), Some("BadDeviceToken"));
+    client.close().await;
+    e.server.stop();
+}
+
+#[tokio::test]
+async fn unregistered_timestamp() {
+    let e = env(false, vec![]).await;
+    let client = Client::new(e.opts()).unwrap();
+    let resp = client.send_notification(&Notification {
+        token: unregistered_token(), topic: TOPIC.into(), payload: "{}".into(), ..Default::default()
+    }).await.unwrap();
+    assert_eq!(resp.rejection_reason.as_deref(), Some("Unregistered"));
+    assert_eq!(resp.status_code, 410);
+    assert_eq!(resp.token_invalidation_timestamp, Some(1700000000000));
+    client.close().await;
+    e.server.stop();
+}
+
+#[tokio::test]
+async fn payload_too_large() {
+    let e = env(false, vec![]).await;
+    let client = Client::new(e.opts()).unwrap();
+    let payload = PayloadBuilder::new().custom_property("blob", serde_json::json!("x".repeat(5000))).unwrap().build();
+    let resp = client.send_notification(&Notification {
+        token: device_token(), topic: TOPIC.into(), payload, ..Default::default()
+    }).await.unwrap();
+    assert_eq!(resp.rejection_reason.as_deref(), Some("PayloadTooLarge"));
+    assert_eq!(resp.status_code, 413);
+    client.close().await;
+    e.server.stop();
+}
+
+#[tokio::test]
+async fn live_activity() {
+    let e = env(false, vec![]).await;
+    let client = Client::new(e.opts()).unwrap();
+    let payload = LiveActivityPayloadBuilder::new()
+        .event(LiveActivityEvent::Update)
+        .content_state(serde_json::json!({"homeScore": 2}).as_object().unwrap().clone())
+        .build().unwrap();
+    let la = LiveActivityNotification::new(device_token(), TOPIC, payload, DeliveryPriority::ConservePower).unwrap();
+    let resp = client.send_notification(&la.to_notification()).await.unwrap();
+    assert!(resp.accepted);
+    client.close().await;
+    e.server.stop();
+}
+
+#[tokio::test]
+async fn multiplexing() {
+    let e = env(false, vec![]).await;
+    let mut opts = e.opts();
+    opts.concurrent_connections = 2;
+    let client = std::sync::Arc::new(Client::new(opts).unwrap());
+    let mut handles = vec![];
+    for _ in 0..25 {
+        let c = client.clone();
+        handles.push(tokio::spawn(async move {
+            c.send_notification(&Notification {
+                token: device_token(), topic: TOPIC.into(), payload: "{}".into(), ..Default::default()
+            }).await.unwrap().accepted
+        }));
+    }
+    for h in handles {
+        assert!(h.await.unwrap());
+    }
+    client.close().await;
+    e.server.stop();
+}
+
+#[tokio::test]
+async fn closed_client() {
+    let e = env(false, vec![]).await;
+    let client = Client::new(e.opts()).unwrap();
+    client.close().await;
+    let err = client.send_notification(&Notification {
+        token: device_token(), topic: TOPIC.into(), payload: "{}".into(), ..Default::default()
+    }).await.unwrap_err();
+    assert!(matches!(err, Error::ClientClosed));
+    e.server.stop();
+}
+
+#[tokio::test]
+async fn certificate_auth() {
+    let e = env(true, vec![]).await;
+    let mut opts = e.opts();
+    opts.signing_key = None;
+    opts.client_credentials = Some(ClientCredentials {
+        certificate_pem: std::fs::read("tests/certs/client.pem").unwrap(),
+        private_key_pem: std::fs::read("tests/certs/client.key").unwrap(),
+    });
+    let client = Client::new(opts).unwrap();
+    let resp = client.send_notification(&Notification {
+        token: device_token(), topic: TOPIC.into(), payload: "{}".into(), ..Default::default()
+    }).await.unwrap();
+    assert!(resp.accepted, "expected accepted with client cert, got {resp:?}");
+    client.close().await;
+    e.server.stop();
+}
+
+#[tokio::test]
+async fn broadcast() {
+    let channel_id = "YWJjZGVmZ2hpamtsbW5vcA==".to_string();
+    let e = env(false, vec![MockBroadcastChannel {
+        bundle_id: TOPIC.into(), channel_id: channel_id.clone(), no_message_stored: true,
+    }]).await;
+    let client = Client::new(e.opts()).unwrap();
+    let payload = LiveActivityPayloadBuilder::new()
+        .event(LiveActivityEvent::Update)
+        .content_state(serde_json::json!({"homeScore": 2}).as_object().unwrap().clone())
+        .build().unwrap();
+
+    let resp = client.send_broadcast_notification(&BroadcastNotification {
+        bundle_id: TOPIC.into(), channel_id: channel_id.clone(), payload,
+        expiration: None, priority: None, apns_request_id: None,
+    }).await.unwrap();
+    assert!(resp.accepted);
+    assert!(resp.apns_unique_id.is_some());
+
+    let resp = client.send_broadcast_notification(&BroadcastNotification {
+        bundle_id: TOPIC.into(), channel_id: "dW5rbm93bg==".into(), payload: "{}".into(),
+        expiration: None, priority: None, apns_request_id: None,
+    }).await.unwrap();
+    assert_eq!(resp.rejection_reason.as_deref(), Some("ChannelNotRegistered"));
+
+    let resp = client.send_broadcast_notification(&BroadcastNotification {
+        bundle_id: TOPIC.into(), channel_id, payload: "{}".into(),
+        expiration: Some(Expiration::At(1700000000)), priority: None, apns_request_id: None,
+    }).await.unwrap();
+    assert_eq!(resp.rejection_reason.as_deref(), Some("BadExpirationDate"));
+    client.close().await;
+    e.server.stop();
+}
+
+#[tokio::test]
+async fn channel_crud() {
+    let e = env(false, vec![]).await;
+    let cm = ChannelManagementClient::new(e.opts()).unwrap();
+    let created = cm.create_channel(TOPIC, MessageStoragePolicy::NoMessageStored, None).await.unwrap();
+    assert!(!created.channel_id.is_empty());
+
+    let read = cm.read_channel(TOPIC, &created.channel_id, None).await.unwrap();
+    assert_eq!(read.message_storage_policy, Some(MessageStoragePolicy::NoMessageStored));
+    assert_eq!(read.push_type, "LiveActivity");
+
+    let (list, _) = cm.list_channels(TOPIC, None).await.unwrap();
+    assert!(list.contains(&created.channel_id));
+
+    cm.delete_channel(TOPIC, &created.channel_id, None).await.unwrap();
+    let err = cm.read_channel(TOPIC, &created.channel_id, None).await.unwrap_err();
+    match err {
+        Error::ChannelManagement { reason, .. } => assert_eq!(reason.as_deref(), Some("ChannelNotRegistered")),
+        other => panic!("expected ChannelManagement error, got {other:?}"),
+    }
+    cm.close().await;
+    e.server.stop();
+}
+
+
+#[tokio::test]
+async fn socket_factory_is_used() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+
+    let e = env(false, vec![]).await;
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_in_factory = calls.clone();
+
+    let mut opts = e.opts();
+    opts.socket_factory = Some(Arc::new(move |host: String, port: u16| {
+        let calls = calls_in_factory.clone();
+        Box::pin(async move {
+            calls.fetch_add(1, Ordering::SeqCst);
+            tokio::net::TcpStream::connect((host.as_str(), port)).await
+        })
+    }));
+
+    let client = Client::new(opts).unwrap();
+    let resp = client.send_notification(&Notification {
+        token: device_token(), topic: TOPIC.into(), payload: "{}".into(), ..Default::default()
+    }).await.unwrap();
+    assert!(resp.accepted);
+    assert!(calls.load(Ordering::SeqCst) >= 1, "socket factory was never called");
+    client.close().await;
+    e.server.stop();
+}

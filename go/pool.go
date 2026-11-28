@@ -1,0 +1,198 @@
+package apnskit
+
+import (
+	"context"
+	"sync"
+	"time"
+)
+
+const (
+	minConnectDelay = 1 * time.Second
+	maxConnectDelay = 60 * time.Second
+)
+
+type acquireResult struct {
+	c   *connection
+	err error
+}
+
+// pool is a bounded pool of connections. While below capacity, every acquisition
+// opens a new connection; once full, acquisitions spread over open connections.
+// Failed connection attempts back off exponentially from 1s to 60s.
+type pool struct {
+	factory  func(ctx context.Context) (*connection, error)
+	capacity int
+	logger   Logger
+
+	mu          sync.Mutex
+	connections []*connection
+	pending     int
+	waiters     []chan acquireResult
+	delay       time.Duration
+	closed      bool
+}
+
+func newPool(factory func(ctx context.Context) (*connection, error), capacity int, logger Logger) *pool {
+	return &pool{factory: factory, capacity: capacity, logger: logger}
+}
+
+func (p *pool) acquire(ctx context.Context) (*connection, error) {
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return nil, ErrPoolClosed
+	}
+	if len(p.connections)+p.pending < p.capacity {
+		p.pending++
+		p.mu.Unlock()
+		return p.create(ctx)
+	}
+	if c := p.pick(); c != nil {
+		p.mu.Unlock()
+		return c, nil
+	}
+	ch := make(chan acquireResult, 1)
+	p.waiters = append(p.waiters, ch)
+	p.mu.Unlock()
+
+	select {
+	case res := <-ch:
+		return res.c, res.err
+	case <-ctx.Done():
+		p.mu.Lock()
+		for i, w := range p.waiters {
+			if w == ch {
+				p.waiters = append(p.waiters[:i], p.waiters[i+1:]...)
+				break
+			}
+		}
+		p.mu.Unlock()
+		return nil, ctx.Err()
+	}
+}
+
+func (p *pool) create(ctx context.Context) (*connection, error) {
+	p.mu.Lock()
+	delay := p.delay
+	p.mu.Unlock()
+
+	if delay > 0 {
+		p.logger.Debug("delaying connection attempt", "delay", delay)
+		select {
+		case <-time.After(delay):
+		case <-ctx.Done():
+			p.mu.Lock()
+			p.pending--
+			p.mu.Unlock()
+			return nil, ctx.Err()
+		}
+	}
+
+	c, err := p.factory(ctx)
+
+	p.mu.Lock()
+	p.pending--
+	if err != nil {
+		if !p.closed {
+			p.delay = nextDelay(delay)
+		}
+		p.mu.Unlock()
+		p.logger.Warn("failed to create APNs connection", "error", err)
+		p.serveNextWaiter()
+		return nil, err
+	}
+	p.delay = 0
+	if p.closed {
+		p.mu.Unlock()
+		c.close()
+		return nil, ErrPoolClosed
+	}
+	p.connections = append(p.connections, c)
+	c.onClose(func() { p.remove(c) })
+	p.mu.Unlock()
+	p.serveWaiters()
+	return c, nil
+}
+
+func nextDelay(delay time.Duration) time.Duration {
+	doubled := delay * 2
+	if doubled < minConnectDelay {
+		return minConnectDelay
+	}
+	if doubled > maxConnectDelay {
+		return maxConnectDelay
+	}
+	return doubled
+}
+
+func (p *pool) pick() *connection {
+	var best *connection
+	for _, c := range p.connections {
+		if c.usable() && (best == nil || c.inFlight.Load() < best.inFlight.Load()) {
+			best = c
+		}
+	}
+	return best
+}
+
+func (p *pool) remove(c *connection) {
+	p.mu.Lock()
+	for i, cc := range p.connections {
+		if cc == c {
+			p.connections = append(p.connections[:i], p.connections[i+1:]...)
+			break
+		}
+	}
+	p.mu.Unlock()
+	p.serveNextWaiter()
+}
+
+func (p *pool) serveWaiters() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for len(p.waiters) > 0 {
+		c := p.pick()
+		if c == nil {
+			return
+		}
+		w := p.waiters[0]
+		p.waiters = p.waiters[1:]
+		w <- acquireResult{c: c}
+	}
+}
+
+func (p *pool) serveNextWaiter() {
+	p.mu.Lock()
+	if p.closed || len(p.waiters) == 0 {
+		p.mu.Unlock()
+		return
+	}
+	w := p.waiters[0]
+	p.waiters = p.waiters[1:]
+	p.mu.Unlock()
+	c, err := p.acquire(context.Background())
+	w <- acquireResult{c: c, err: err}
+}
+
+func (p *pool) close() {
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return
+	}
+	p.closed = true
+	conns := append([]*connection(nil), p.connections...)
+	waiters := p.waiters
+	p.waiters = nil
+	p.mu.Unlock()
+
+	var wg sync.WaitGroup
+	for _, c := range conns {
+		wg.Add(1)
+		go func(c *connection) { defer wg.Done(); c.close() }(c)
+	}
+	wg.Wait()
+	for _, w := range waiters {
+		w <- acquireResult{err: ErrPoolClosed}
+	}
+}

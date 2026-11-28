@@ -1,0 +1,38 @@
+# ---- Build artifacts / dependencies ----
+rust/target/
+js/node_modules/
+js/dist/
+dart/.dart_tool/
+dart/build/
+dart/.packages
+go/bin/
+
+# ---- OS / editor ----
+.DS_Store
+*.log
+
+# ---- Secrets & credentials (NEVER commit) ----
+# Real APNs signing keys and TLS material. This also covers the synthetic test
+# fixtures, which are regenerated locally instead of being committed:
+#
+#   ./scripts/generate-test-fixtures.sh
+#
+# Drop real .p8 / .p12 / .key / .pem files anywhere in the tree and they stay
+# out of version control. Do not force-add them.
+*.p8
+*.p12
+*.key
+*.pem
+.env
+.env.*
+!.env.example
+
+# ---- Markdown: only README and CHANGELOG files are tracked ----
+# Internal notes, specs and review docs (*.md) stay local.
+*.md
+!README.md
+!CHANGELOG.md
+examples
+.plan
+.claude
+testdata

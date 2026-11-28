@@ -1,0 +1,173 @@
+/// A bounded pool of connections to the APNs gateway.
+library;
+
+import 'dart:async';
+
+import 'connection.dart';
+import 'errors.dart';
+import 'logger.dart';
+
+const _minConnectDelay = Duration(seconds: 1);
+const _maxConnectDelay = Duration(seconds: 60);
+
+/// A bounded pool of connections to the APNs gateway. While below capacity,
+/// every acquisition opens a new connection; once full, acquisitions are spread
+/// over the open connections (each of which multiplexes many notifications).
+/// Failed connection attempts back off exponentially, from one second up to a
+/// minute.
+class ApnsConnectionPool {
+  final Future<ApnsConnection> Function() _connectionFactory;
+  final int _capacity;
+  final ApnsClientMetricsListener _metricsListener;
+  final ApnsLogger _logger;
+
+  final List<ApnsConnection> _connections = [];
+  final Set<Future<ApnsConnection>> _pendingCreations = {};
+  final List<Completer<ApnsConnection>> _waiters = [];
+  Duration _currentDelay = Duration.zero;
+  final Set<void Function()> _pendingDelays = {};
+  bool _closed = false;
+  Future<void>? _closeFuture;
+
+  ApnsConnectionPool(
+      this._connectionFactory, this._capacity, this._metricsListener, this._logger);
+
+  Future<ApnsConnection> acquire() {
+    if (_closed) {
+      return Future.error(PoolClosedError());
+    }
+
+    if (_connections.length + _pendingCreations.length < _capacity) {
+      return _createConnection();
+    }
+
+    final connection = _pickUsableConnection();
+    if (connection != null) {
+      return Future.value(connection);
+    }
+
+    // Every slot is taken by a connection still being created (or one that is
+    // closing); wait for a slot to free up.
+    final waiter = Completer<ApnsConnection>();
+    _waiters.add(waiter);
+    return waiter.future;
+  }
+
+  /// Closes every connection, waiting for in-flight notifications, and fails
+  /// any pending acquisitions.
+  Future<void> close() {
+    if (_closeFuture == null) {
+      _closed = true;
+      for (final wake in _pendingDelays) {
+        wake();
+      }
+      _closeFuture = () async {
+        await Future.wait(_connections.map((connection) => connection.close()));
+        await Future.wait(_pendingCreations.map(
+            (creation) => creation.then<void>((_) {}, onError: (Object _) {})));
+        for (final waiter in List.of(_waiters)) {
+          waiter.completeError(PoolClosedError());
+        }
+        _waiters.clear();
+      }();
+    }
+    return _closeFuture!;
+  }
+
+  Future<ApnsConnection> _createConnection() {
+    final delay = _currentDelay;
+
+    final creation = () async {
+      if (delay > Duration.zero) {
+        _logger.debug('Delaying connection attempt by ${delay.inSeconds} s.');
+        await Future<void>(() async {
+          final completer = Completer<void>();
+          late final Timer timer;
+          void wake() {
+            timer.cancel();
+            _pendingDelays.remove(wake);
+            if (!completer.isCompleted) completer.complete();
+          }
+
+          timer = Timer(delay, wake);
+          _pendingDelays.add(wake);
+          return completer.future;
+        });
+      }
+      if (_closed) throw PoolClosedError();
+      return _connectionFactory();
+    }();
+
+    late final Future<ApnsConnection> tracked;
+    tracked = creation.then(
+      (connection) {
+        _pendingCreations.remove(tracked);
+        _currentDelay = Duration.zero;
+
+        if (_closed) {
+          unawaited(connection.close());
+          throw PoolClosedError();
+        }
+
+        _connections.add(connection);
+        connection.onClose(() => _removeConnection(connection));
+        _metricsListener.handleConnectionAdded();
+        _logger.debug('Created APNs connection.');
+        _serveWaiters();
+        return connection;
+      },
+      onError: (Object error) {
+        _pendingCreations.remove(tracked);
+
+        if (error is! PoolClosedError) {
+          final doubled = delay * 2;
+          _currentDelay = doubled < _minConnectDelay
+              ? _minConnectDelay
+              : (doubled > _maxConnectDelay ? _maxConnectDelay : doubled);
+          _metricsListener.handleConnectionCreationFailed();
+          _logger.warn('Failed to create APNs connection.', error);
+        }
+
+        // This acquisition is over, and its caller never got a connection to
+        // use. Give the next waiter a turn.
+        _serveNextWaiter();
+        throw error;
+      },
+    );
+
+    _pendingCreations.add(tracked);
+    return tracked;
+  }
+
+  ApnsConnection? _pickUsableConnection() {
+    ApnsConnection? best;
+    for (final connection in _connections) {
+      if (connection.isUsable &&
+          (best == null || connection.inFlight < best.inFlight)) {
+        best = connection;
+      }
+    }
+    return best;
+  }
+
+  void _removeConnection(ApnsConnection connection) {
+    if (!_connections.remove(connection)) return;
+    _metricsListener.handleConnectionRemoved();
+    _logger.debug('Removed APNs connection from pool.');
+    _serveNextWaiter();
+  }
+
+  void _serveWaiters() {
+    while (_waiters.isNotEmpty) {
+      final connection = _pickUsableConnection();
+      if (connection == null) return;
+      _waiters.removeAt(0).complete(connection);
+    }
+  }
+
+  void _serveNextWaiter() {
+    if (_closed || _waiters.isEmpty) return;
+    final waiter = _waiters.removeAt(0);
+    acquire().then(waiter.complete, onError: waiter.completeError);
+  }
+}

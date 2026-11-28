@@ -1,0 +1,222 @@
+//! A single HTTP/2 connection to the APNs gateway.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use bytes::Bytes;
+use h2::client::SendRequest;
+use rustls::pki_types::ServerName;
+use tokio::net::TcpStream;
+use tokio_rustls::TlsConnector;
+
+use crate::auth::TokenProvider;
+use crate::error::{Error, Result};
+use crate::notification::{parse_error_body, RawResponse};
+
+/// Options for establishing a connection.
+pub(crate) struct ConnectionOptions {
+    pub host: String,
+    pub port: u16,
+    pub tls_config: Arc<dyn Fn() -> Arc<rustls::ClientConfig> + Send + Sync>,
+    pub connection_timeout: Option<Duration>,
+    pub token_provider: Option<Arc<TokenProvider>>,
+    pub socket_factory: Option<crate::client::SocketFactory>,
+}
+
+struct ConnState {
+    in_flight: AtomicUsize,
+    closed: AtomicBool,
+    closing: AtomicBool,
+    last_used: Mutex<Instant>,
+}
+
+/// A single HTTP/2 connection. Notifications are multiplexed over it.
+pub(crate) struct Connection {
+    send_request: SendRequest<Bytes>,
+    state: Arc<ConnState>,
+    token_provider: Option<Arc<TokenProvider>>,
+    host: String,
+    driver: tokio::task::JoinHandle<()>,
+}
+
+impl Connection {
+    pub async fn connect(opts: &ConnectionOptions) -> Result<Connection> {
+        let fut = async {
+            let config = (opts.tls_config)();
+            let connector = TlsConnector::from(config);
+            let tcp = match &opts.socket_factory {
+                Some(factory) => factory(opts.host.clone(), opts.port).await?,
+                None => TcpStream::connect((opts.host.as_str(), opts.port)).await?,
+            };
+            let server_name = ServerName::try_from(opts.host.clone())
+                .map_err(|e| Error::InvalidArgument(format!("invalid server name: {e}")))?;
+            let tls = connector.connect(server_name, tcp).await
+                .map_err(|e| Error::Tls(e.to_string()))?;
+            let (send_request, connection) = h2::client::handshake(tls).await
+                .map_err(|e| Error::Http2(e.to_string()))?;
+            let state = Arc::new(ConnState {
+                in_flight: AtomicUsize::new(0),
+                closed: AtomicBool::new(false),
+                closing: AtomicBool::new(false),
+                last_used: Mutex::new(Instant::now()),
+            });
+            let driver_state = state.clone();
+            let driver = tokio::spawn(async move {
+                let _ = connection.await;
+                driver_state.closed.store(true, Ordering::SeqCst);
+            });
+            Ok(Connection { send_request, state, token_provider: opts.token_provider.clone(), host: opts.host.clone(), driver })
+        };
+
+        match opts.connection_timeout {
+            Some(timeout) => tokio::time::timeout(timeout, fut)
+                .await
+                .map_err(|_| Error::ConnectionTimeout(timeout.as_millis() as u64))?
+                .map_err(|e: Error| e),
+            None => fut.await,
+        }
+    }
+
+    pub fn usable(&self) -> bool {
+        !self.state.closing.load(Ordering::SeqCst) && !self.state.closed.load(Ordering::SeqCst)
+    }
+
+    pub fn in_flight(&self) -> usize {
+        self.state.in_flight.load(Ordering::SeqCst)
+    }
+
+    pub fn idle_for(&self) -> Duration {
+        self.state.last_used.lock().unwrap().elapsed()
+    }
+
+    pub fn mark_closing(&self) {
+        self.state.closing.store(true, Ordering::SeqCst);
+    }
+
+    /// Marks the connection closing and stops its driver.
+    pub fn shutdown(&self) {
+        self.state.closing.store(true, Ordering::SeqCst);
+        self.driver.abort();
+    }
+
+    pub async fn request(
+        &self,
+        headers: HashMap<String, String>,
+        body: Option<Vec<u8>>,
+    ) -> Result<RawResponse> {
+        if !self.usable() {
+            return Err(Error::ConnectionNotUsable);
+        }
+        let token = match &self.token_provider {
+            Some(p) => Some(p.token()?),
+            None => None,
+        };
+
+        let method = headers.get(":method").cloned().unwrap_or_else(|| "POST".into());
+        let path = headers.get(":path").cloned().unwrap_or_default();
+        let uri = format!("https://{}{}", self.host, path);
+        let mut builder = http::Request::builder().method(method.as_str()).uri(uri);
+        for (k, v) in &headers {
+            if !k.starts_with(':') {
+                builder = builder.header(k.as_str(), v.as_str());
+            }
+        }
+        if let Some(tok) = &token {
+            builder = builder.header("authorization", tok.authorization_header());
+        }
+        let end_stream = body.is_none();
+        let request = builder.body(()).map_err(|e| Error::Http2(e.to_string()))?;
+
+        self.state.in_flight.fetch_add(1, Ordering::SeqCst);
+        *self.state.last_used.lock().unwrap() = Instant::now();
+
+        let result = self.do_request(request, body, end_stream).await;
+
+        self.state.in_flight.fetch_sub(1, Ordering::SeqCst);
+        *self.state.last_used.lock().unwrap() = Instant::now();
+
+        // Connection-level failures (GOAWAY, I/O death, refused capacity) make
+        // this connection unusable; evict it so retries open a fresh one.
+        // Refused streams and truncated replies leave the connection usable.
+        if matches!(result, Err(Error::ConnectionNotUsable | Error::GoAwayUnprocessed | Error::DeliveryUnknown)) {
+            self.mark_closing();
+        }
+
+        let raw = result?;
+        if let Some(tok) = &token {
+            if raw.status_code == 403 {
+                if let (Some(reason), _) = parse_error_body(&raw.body) {
+                    if reason == "ExpiredProviderToken" {
+                        if let Some(p) = &self.token_provider {
+                            p.invalidate(tok);
+                        }
+                        self.mark_closing();
+                    }
+                }
+            }
+        }
+        Ok(raw)
+    }
+
+    async fn do_request(
+        &self,
+        request: http::Request<()>,
+        body: Option<Vec<u8>>,
+        end_stream: bool,
+    ) -> Result<RawResponse> {
+        let sr = self.send_request.clone();
+        // Failures from `ready()` and `send_request()` happen before the
+        // request is handed to the connection: nothing was submitted, so they
+        // are safe to retry on another connection.
+        let mut sr = sr.ready().await.map_err(|_| Error::ConnectionNotUsable)?;
+        let (resp_fut, mut send_stream) = sr.send_request(request, end_stream)
+            .map_err(|_| Error::ConnectionNotUsable)?;
+        // From here on the request may have reached APNs: failures are
+        // ambiguous unless HTTP/2 proves the request was not processed.
+        if let Some(body) = body {
+            send_stream.send_data(Bytes::from(body), true).map_err(map_submitted_error)?;
+        }
+        let response = resp_fut.await.map_err(map_submitted_error)?;
+        let (head, mut recv) = response.into_parts();
+        let mut body = Vec::new();
+        while let Some(chunk) = recv.data().await {
+            // Headers were received, so the request was processed; only the
+            // reply body is missing.
+            let chunk = chunk.map_err(|_| Error::StreamClosed)?;
+            body.extend_from_slice(&chunk);
+            let _ = recv.flow_control().release_capacity(chunk.len());
+        }
+        let mut headers = HashMap::new();
+        for (name, value) in head.headers.iter() {
+            if let Ok(v) = value.to_str() {
+                headers.insert(name.as_str().to_lowercase(), v.to_string());
+            }
+        }
+        Ok(RawResponse { status_code: head.status.as_u16(), headers, body })
+    }
+}
+
+/// Classifies a failure that happened after the request was submitted.
+///
+/// Only two outcomes prove the request was not processed:
+/// * RST_STREAM(REFUSED_STREAM) from the peer — an explicit refusal before
+///   processing.
+/// * A remote GOAWAY error: h2 delivers it only to streams whose ID is above
+///   the peer's last-stream-ID, which HTTP/2 guarantees were not processed.
+///   Streams at or below the last-stream-ID instead fail with an I/O error
+///   when the connection closes, and fall through to the ambiguous case.
+///
+/// Everything else (I/O failure, library-detected protocol errors, other
+/// resets) may have happened after APNs processed the request, so it must not
+/// be replayed automatically.
+fn map_submitted_error(e: h2::Error) -> Error {
+    if e.is_reset() && e.is_remote() && e.reason() == Some(h2::Reason::REFUSED_STREAM) {
+        return Error::RefusedStream;
+    }
+    if e.is_go_away() && e.is_remote() {
+        return Error::GoAwayUnprocessed;
+    }
+    Error::DeliveryUnknown
+}

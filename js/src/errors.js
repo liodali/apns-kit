@@ -1,0 +1,46 @@
+/**
+ * Base class for errors raised by this library. A promise returned by `ApnsClient.sendNotification` rejects only when
+ * the request did not complete. Failures known not to have been processed are retried automatically;
+ * `StreamClosedBeforeReplyError` means the request was submitted but no reply arrived — APNs may have processed it,
+ * so resending may duplicate delivery. Notifications the gateway rejects resolve normally with `accepted: false`.
+ */
+export class ApnsError extends Error {
+    constructor(message, options) {
+        super(message, options);
+        this.name = new.target.name;
+    }
+}
+/** Raised when sending a notification through a client that has been closed. */
+export class ClientClosedError extends ApnsError {
+    constructor() {
+        super("Client has been closed and can no longer send push notifications.");
+    }
+}
+/** Raised when the connection pool has been closed and no more connections may be acquired. */
+export class PoolClosedError extends ApnsError {
+    constructor() {
+        super("Connection pool has closed and no more connections may be acquired.");
+    }
+}
+/** Raised when a connection could not be established within the configured connection timeout. */
+export class ConnectionTimeoutError extends ApnsError {
+    constructor(timeoutMs) {
+        super(`Timed out after ${timeoutMs} ms while connecting to the APNs server.`);
+    }
+}
+/**
+ * Raised when an HTTP/2 stream (or its connection) closed after the request was submitted but before the APNs server
+ * replied. The outcome is ambiguous: APNs may have processed the request, so resending may duplicate delivery. The
+ * client never retries these automatically.
+ */
+export class StreamClosedBeforeReplyError extends ApnsError {
+    constructor(options) {
+        super("Stream closed before a reply was received.", options);
+    }
+}
+/** Raised internally when the server refuses a stream (RST_STREAM REFUSED_STREAM); the client retries these. */
+export class RefusedStreamError extends ApnsError {
+    constructor() {
+        super("The APNs server refused the stream before processing it.");
+    }
+}

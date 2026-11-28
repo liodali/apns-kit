@@ -1,0 +1,234 @@
+//! The APNs client: send notifications and broadcast Live Activity updates.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+use std::future::Future;
+use std::pin::Pin;
+
+use tokio::net::TcpStream;
+
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use rustls::{ClientConfig, RootCertStore};
+
+use crate::auth::{SigningKey, TokenProvider};
+use crate::connection::ConnectionOptions;
+use crate::constants::*;
+use crate::error::{Error, Result};
+use crate::notification::*;
+use crate::pool::Pool;
+
+/// PEM certificate and key for certificate-based authentication.
+#[derive(Clone)]
+pub struct ClientCredentials {
+    pub certificate_pem: Vec<u8>,
+    pub private_key_pem: Vec<u8>,
+}
+
+/// Opens the raw (pre-TLS) TCP socket to the APNs server, e.g. through a proxy
+/// or a custom DNS resolver (restricted networks). The client wraps the returned
+/// stream in TLS itself. Mirrors the socket factories in the Go, Dart and JS ports.
+///
+/// ```no_run
+/// use apns_kit::SocketFactory;
+/// use std::sync::Arc;
+/// use tokio::net::TcpStream;
+///
+/// let factory: SocketFactory = Arc::new(|host, port| {
+///     Box::pin(async move { TcpStream::connect((host.as_str(), port)).await })
+/// });
+/// ```
+pub type SocketFactory = Arc<
+    dyn Fn(String, u16) -> Pin<Box<dyn Future<Output = std::io::Result<TcpStream>> + Send>>
+        + Send
+        + Sync,
+>;
+
+/// Configures a client. Provide exactly one of `signing_key` or `client_credentials`.
+#[derive(Clone, Default)]
+pub struct ClientOptions {
+    pub host: String,
+    pub port: Option<u16>,
+    pub signing_key: Option<SigningKey>,
+    pub token_expiration: Option<Duration>,
+    pub client_credentials: Option<ClientCredentials>,
+    /// Extra PEM roots to trust (pinning / mock servers). Empty uses system roots.
+    pub trusted_server_certificates: Vec<Vec<u8>>,
+    /// Builds the TLS config per connection (e.g. to rotate certificates).
+    pub tls_config: Option<Arc<dyn Fn() -> Arc<ClientConfig> + Send + Sync>>,
+    /// Opens the raw (pre-TLS) socket, e.g. through a proxy or a custom DNS
+    /// resolver. `None` (the default) dials directly. See [`SocketFactory`].
+    pub socket_factory: Option<SocketFactory>,
+    pub concurrent_connections: usize,
+    pub connection_timeout: Option<Duration>,
+    /// `None` uses the default; `Some(Duration::ZERO)` disables idle close.
+    pub close_after_idle: Option<Duration>,
+    pub graceful_shutdown_timeout: Option<Duration>,
+}
+
+const MAX_RETRIES: usize = 3;
+
+/// An HTTP/2 client for APNs. Clients are long-lived and safe to share.
+pub struct Client {
+    pool: Arc<Pool>,
+    closed: AtomicBool,
+}
+
+impl Client {
+    /// Builds a client for the notification gateway (default port 443).
+    pub fn new(opts: ClientOptions) -> Result<Client> {
+        Client::with_default_port(opts, DEFAULT_APNS_PORT)
+    }
+
+    pub(crate) fn with_default_port(opts: ClientOptions, default_port: u16) -> Result<Client> {
+        if opts.host.is_empty() {
+            return Err(Error::InvalidArgument("no APNs server address specified".into()));
+        }
+        if opts.signing_key.is_none() && opts.client_credentials.is_none() {
+            return Err(Error::InvalidArgument("provide a signing key or TLS credentials".into()));
+        }
+        if opts.signing_key.is_some() && opts.client_credentials.is_some() {
+            return Err(Error::InvalidArgument("provide a signing key or TLS credentials, not both".into()));
+        }
+        let capacity = if opts.concurrent_connections == 0 { 1 } else { opts.concurrent_connections };
+        let port = opts.port.unwrap_or(default_port);
+        let close_after_idle = opts.close_after_idle.unwrap_or(DEFAULT_CLOSE_AFTER_IDLE);
+        let token_expiration = opts.token_expiration.unwrap_or(DEFAULT_TOKEN_EXPIRATION);
+
+        let token_provider = opts.signing_key.as_ref()
+            .map(|k| Arc::new(TokenProvider::new(k.clone(), token_expiration)));
+
+        let tls_config: Arc<dyn Fn() -> Arc<ClientConfig> + Send + Sync> = match &opts.tls_config {
+            Some(f) => f.clone(),
+            None => {
+                let built = build_tls_config(&opts)?;
+                Arc::new(move || built.clone())
+            }
+        };
+
+        let conn_opts = Arc::new(ConnectionOptions {
+            host: opts.host.clone(),
+            port,
+            tls_config,
+            connection_timeout: opts.connection_timeout,
+            token_provider,
+            socket_factory: opts.socket_factory.clone(),
+        });
+
+        let pool = Arc::new(Pool::new(conn_opts, capacity, close_after_idle));
+        Ok(Client { pool, closed: AtomicBool::new(false) })
+    }
+
+    /// Gracefully shuts down the client, closing all connections.
+    pub async fn close(&self) {
+        if self.closed.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        self.pool.close().await;
+    }
+
+    /// Whether `close` has been called.
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
+    }
+
+    pub(crate) async fn request(
+        &self,
+        headers: std::collections::HashMap<String, String>,
+        body: Option<Vec<u8>>,
+    ) -> Result<RawResponse> {
+        if self.is_closed() {
+            return Err(Error::ClientClosed);
+        }
+        for attempt in 0..=MAX_RETRIES {
+            let conn = match self.pool.acquire().await {
+                Ok(c) => c,
+                Err(e) => {
+                    if self.is_closed() && matches!(e, Error::PoolClosed | Error::ConnectionNotUsable) {
+                        return Err(Error::ClientClosed);
+                    }
+                    return Err(e);
+                }
+            };
+            match conn.request(headers.clone(), body.clone()).await {
+                Ok(resp) => return Ok(resp),
+                Err(e) => {
+                    // Retry only failures that prove the request was not
+                    // processed. Ambiguous outcomes (DeliveryUnknown) and
+                    // truncated replies (StreamClosed) reach the caller
+                    // untouched: APNs may have processed the request.
+                    let unprocessed = matches!(e, Error::RefusedStream | Error::ConnectionNotUsable | Error::GoAwayUnprocessed);
+                    if unprocessed && !self.is_closed() && attempt < MAX_RETRIES {
+                        continue;
+                    }
+                    if self.is_closed() && matches!(e, Error::ConnectionNotUsable | Error::PoolClosed) {
+                        return Err(Error::ClientClosed);
+                    }
+                    return Err(e);
+                }
+            }
+        }
+        Err(Error::DeliveryUnknown)
+    }
+
+    /// Sends a push notification. Returns the gateway's accept/reject decision.
+    /// Rejection handling depends on the status: 400/404/405/410/413 rejections
+    /// are permanent for the unchanged notification; 403 calls for fixing
+    /// authentication (an expired provider token is refreshed automatically);
+    /// 429 means throttling (back off, then retry); 500 and 503 are transient
+    /// (retry later).
+    ///
+    /// An error means the request did not complete. Known-unprocessed failures
+    /// are retried automatically; [`Error::DeliveryUnknown`] means APNs may
+    /// have processed the request, so resending may duplicate delivery.
+    pub async fn send_notification(&self, n: &Notification) -> Result<Response> {
+        if self.is_closed() {
+            return Err(Error::ClientClosed);
+        }
+        let raw = self.request(build_notification_headers(n), Some(n.payload.clone().into_bytes())).await?;
+        Ok(parse_notification_response(n, &raw))
+    }
+
+    /// Broadcasts a Live Activity update to a channel (iOS 18+).
+    pub async fn send_broadcast_notification(&self, n: &BroadcastNotification) -> Result<BroadcastResponse> {
+        if self.is_closed() {
+            return Err(Error::ClientClosed);
+        }
+        let headers = build_broadcast_headers(n)?;
+        let raw = self.request(headers, Some(n.payload.clone().into_bytes())).await?;
+        Ok(parse_broadcast_response(&raw))
+    }
+}
+
+fn build_tls_config(opts: &ClientOptions) -> Result<Arc<ClientConfig>> {
+    let mut roots = RootCertStore::empty();
+    if opts.trusted_server_certificates.is_empty() {
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    } else {
+        for pem in &opts.trusted_server_certificates {
+            let mut cursor = std::io::Cursor::new(pem);
+            for cert in rustls_pemfile::certs(&mut cursor) {
+                let cert = cert.map_err(|e| Error::InvalidArgument(format!("bad trusted certificate: {e}")))?;
+                roots.add(cert).map_err(|e| Error::InvalidArgument(format!("bad trusted certificate: {e}")))?;
+            }
+        }
+    }
+
+    let builder = ClientConfig::builder().with_root_certificates(roots);
+    let mut config = if let Some(creds) = &opts.client_credentials {
+        let mut cert_cursor = std::io::Cursor::new(&creds.certificate_pem);
+        let certs: Vec<CertificateDer<'static>> = rustls_pemfile::certs(&mut cert_cursor)
+            .collect::<std::result::Result<_, _>>()
+            .map_err(|e| Error::InvalidArgument(format!("bad client certificate: {e}")))?;
+        let mut key_cursor = std::io::Cursor::new(&creds.private_key_pem);
+        let key: PrivateKeyDer<'static> = rustls_pemfile::private_key(&mut key_cursor)
+            .map_err(|e| Error::InvalidArgument(format!("bad client key: {e}")))?
+            .ok_or_else(|| Error::InvalidArgument("no client private key found".into()))?;
+        builder.with_client_auth_cert(certs, key)
+            .map_err(|e| Error::InvalidArgument(format!("bad client credentials: {e}")))?
+    } else {
+        builder.with_no_client_auth()
+    };
+    config.alpn_protocols = vec![b"h2".to_vec()];
+    Ok(Arc::new(config))
+}

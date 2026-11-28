@@ -1,0 +1,245 @@
+/// The connection machinery shared by every client in this library.
+library;
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'auth.dart';
+import 'connection.dart';
+import 'constants.dart';
+import 'errors.dart';
+import 'logger.dart';
+import 'notification.dart';
+import 'pool.dart';
+
+/// TLS client credentials for certificate-based authentication: a PEM
+/// certificate chain and private key.
+///
+/// To convert a PKCS#12 bundle from Apple:
+/// `openssl pkcs12 -in push-cert.p12 -clcerts -nokeys -out cert.pem` and
+/// `openssl pkcs12 -in push-cert.p12 -nocerts -nodes -out key.pem`.
+class ApnsClientCredentials {
+  /// The PEM-encoded certificate chain.
+  final String certificatePem;
+
+  /// The PEM-encoded private key.
+  final String privateKeyPem;
+
+  /// The passphrase protecting the private key, if any.
+  final String? passphrase;
+
+  ApnsClientCredentials({
+    required this.certificatePem,
+    required this.privateKeyPem,
+    this.passphrase,
+  });
+}
+
+/// Connection and authentication options shared by every client in this
+/// library.
+class ApnsHttp2ClientOptions {
+  /// The server to connect to, e.g. [productionApnsHost] or
+  /// [developmentApnsHost].
+  final String host;
+
+  /// The server port. Each client documents its default.
+  final int? port;
+
+  /// Signing key for token-based authentication. Provide either this or
+  /// [clientCredentials], never both.
+  final ApnsSigningKey? signingKey;
+
+  /// Lifetime of authentication tokens. Defaults to 50 minutes; change it only
+  /// if Apple does.
+  final Duration tokenExpiration;
+
+  /// Client certificate and key for TLS-based authentication. Provide either
+  /// this or [signingKey], never both.
+  final ApnsClientCredentials? clientCredentials;
+
+  /// Certificates to trust for the server, in PEM format, in addition to the
+  /// system roots. Useful for certificate pinning or for connecting to a mock
+  /// server.
+  final List<String>? trustedServerCertificates;
+
+  /// Builds the [SecurityContext] for each new connection, e.g. to pick up
+  /// rotated certificates. Takes precedence over [clientCredentials] and
+  /// [trustedServerCertificates].
+  final SecurityContext Function()? securityContextProvider;
+
+  /// The maximum number of connections the client keeps to the server.
+  /// Defaults to 1.
+  final int concurrentConnections;
+
+  /// How long to wait for a connection to be established before giving up. No
+  /// limit by default.
+  final Duration? connectionTimeout;
+
+  /// Close connections that have been idle this long (they reopen on demand).
+  /// [Duration.zero] disables.
+  final Duration closeAfterIdle;
+
+  /// How long [ApnsHttp2Client.close] waits for in-flight requests before
+  /// forcibly closing connections.
+  final Duration? gracefulShutdownTimeout;
+
+  /// Opens the raw socket to the server (e.g. through a SOCKS or HTTP CONNECT
+  /// proxy). The connection wraps it in TLS itself.
+  final ApnsSocketFactory? socketFactory;
+
+  /// An optional custom certificate-verification hook for certificate pinning
+  /// or trusting a private CA. See [ApnsConnectionOptions.onBadCertificate].
+  /// Returning `true` accepts a certificate the default verification rejected.
+  final bool Function(X509Certificate)? onBadCertificate;
+
+  /// Receives metrics about the client's behavior and performance.
+  final ApnsClientMetricsListener? metricsListener;
+
+  /// Receives log messages. Silent by default.
+  final ApnsLogger logger;
+
+  ApnsHttp2ClientOptions({
+    required this.host,
+    this.port,
+    this.signingKey,
+    this.tokenExpiration = defaultTokenExpiration,
+    this.clientCredentials,
+    this.trustedServerCertificates,
+    this.securityContextProvider,
+    this.concurrentConnections = 1,
+    this.connectionTimeout,
+    this.closeAfterIdle = defaultCloseAfterIdle,
+    this.gracefulShutdownTimeout,
+    this.socketFactory,
+    this.onBadCertificate,
+    this.metricsListener,
+    this.logger = const NoopLogger(),
+  });
+}
+
+/// How often to retry a request the server refused before processing
+/// (RST_STREAM with REFUSED_STREAM).
+const _maxRetriesForUnprocessedRequests = 3;
+
+/// The connection machinery behind `ApnsClient` and
+/// `ApnsChannelManagementClient`: option validation, authentication, the
+/// connection pool, retries for unprocessed requests, and graceful shutdown.
+abstract class ApnsHttp2Client {
+  final ApnsClientMetricsListener metricsListener;
+  final ApnsLogger logger;
+  final ApnsConnectionPool _pool;
+  bool _closed = false;
+  Future<void>? _closeFuture;
+
+  ApnsHttp2Client(ApnsHttp2ClientOptions options, int defaultPort)
+      : metricsListener = options.metricsListener ?? const NoopMetricsListener(),
+        logger = options.logger,
+        _pool = _buildPool(options, defaultPort) {
+    if (options.host.isEmpty) {
+      throw ArgumentError('No APNs server address specified.');
+    }
+    if (options.signingKey == null && options.clientCredentials == null) {
+      throw ArgumentError(
+          'No client credentials specified; either TLS credentials (a certificate/private key) '
+          'or an APNs signing key must be provided before building a client.');
+    }
+    if (options.signingKey != null && options.clientCredentials != null) {
+      throw ArgumentError('Clients may not have both a signing key and TLS credentials.');
+    }
+    if (options.concurrentConnections < 1) {
+      throw ArgumentError.value(options.concurrentConnections,
+          'concurrentConnections', 'Must be a positive integer');
+    }
+  }
+
+  static ApnsConnectionPool _buildPool(ApnsHttp2ClientOptions options, int defaultPort) {
+    final tokenProvider = options.signingKey != null
+        ? AuthenticationTokenProvider(options.signingKey!, options.tokenExpiration)
+        : null;
+
+    SecurityContext defaultSecurityContext() {
+      final context = SecurityContext(withTrustedRoots: true);
+      final trusted = options.trustedServerCertificates;
+      if (trusted != null) {
+        for (final pem in trusted) {
+          context.setTrustedCertificatesBytes(utf8.encode(pem));
+        }
+      }
+      final credentials = options.clientCredentials;
+      if (credentials != null) {
+        context.useCertificateChainBytes(utf8.encode(credentials.certificatePem));
+        context.usePrivateKeyBytes(utf8.encode(credentials.privateKeyPem),
+            password: credentials.passphrase);
+      }
+      return context;
+    }
+
+    final connectionOptions = ApnsConnectionOptions(
+      host: options.host,
+      port: options.port ?? defaultPort,
+      securityContext: options.securityContextProvider ?? defaultSecurityContext,
+      connectionTimeout: options.connectionTimeout,
+      closeAfterIdle: options.closeAfterIdle,
+      gracefulShutdownTimeout: options.gracefulShutdownTimeout,
+      tokenProvider: tokenProvider,
+      socketFactory: options.socketFactory,
+      logger: options.logger,
+      onBadCertificate: options.onBadCertificate,
+    );
+
+    return ApnsConnectionPool(
+      () => ApnsConnection.connect(connectionOptions),
+      options.concurrentConnections,
+      options.metricsListener ?? const NoopMetricsListener(),
+      options.logger,
+    );
+  }
+
+  /// Gracefully shuts down the client, closing all connections. Requests
+  /// already sent to the server are allowed to finish; requests still waiting
+  /// for a connection fail. Clients cannot be reused once closed.
+  Future<void> close() {
+    if (_closeFuture == null) {
+      logger.info('Shutting down APNs client.');
+      _closed = true;
+      _closeFuture = _pool.close();
+    }
+    return _closeFuture!;
+  }
+
+  /// `true` once [close] has been called.
+  bool get isClosed => _closed;
+
+  /// Sends a request on a pooled connection, retrying (on another connection if
+  /// need be) when the server did not process it. Throws [ClientClosedError]
+  /// once the client is closed.
+  Future<ApnsRawResponse> request(Map<String, String> headers, List<int>? body,
+      {void Function()? onWritten}) async {
+    if (_closed) {
+      throw ClientClosedError();
+    }
+
+    try {
+      for (var attempt = 0;; attempt++) {
+        final connection = await _pool.acquire();
+
+        try {
+          return await connection.request(headers, body, onWritten: onWritten);
+        } catch (error) {
+          final unprocessed =
+              error is RefusedStreamError || error is ConnectionNotUsableError;
+          if (unprocessed && !_closed && attempt < _maxRetriesForUnprocessedRequests) {
+            logger.debug('Request was not processed by the server; retrying.', error);
+            continue;
+          }
+          rethrow;
+        }
+      }
+    } catch (error) {
+      final closedUnderneath =
+          error is ConnectionNotUsableError || error is PoolClosedError;
+      throw _closed && closedUnderneath ? ClientClosedError() : error;
+    }
+  }
+}

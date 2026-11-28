@@ -1,0 +1,270 @@
+package apnskit
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"fmt"
+	"sync"
+	"time"
+)
+
+// ClientCredentials holds PEM certificate and key for certificate-based auth.
+// Convert a PKCS#12 bundle with:
+//
+//	openssl pkcs12 -in push-cert.p12 -clcerts -nokeys -out cert.pem
+//	openssl pkcs12 -in push-cert.p12 -nocerts -nodes -out key.pem
+type ClientCredentials struct {
+	CertificatePEM []byte
+	PrivateKeyPEM  []byte
+	Passphrase     string
+}
+
+// ClientOptions configures a client. Provide exactly one of SigningKey or
+// ClientCredentials.
+type ClientOptions struct {
+	Host string
+	Port int // 0 uses the client's default
+
+	SigningKey      *SigningKey
+	TokenExpiration time.Duration // 0 uses DefaultTokenExpiration
+
+	ClientCredentials *ClientCredentials
+
+	// TrustedServerCertificates are extra PEM roots to trust (pinning / mock servers).
+	TrustedServerCertificates [][]byte
+	// TLSConfig, when set, builds the tls.Config for each new connection
+	// (e.g. to rotate certificates). It takes precedence over the credential fields.
+	TLSConfig func() *tls.Config
+
+	ConcurrentConnections   int // 0 uses 1
+	ConnectionTimeout       time.Duration
+	CloseAfterIdle          time.Duration // negative disables; 0 uses DefaultCloseAfterIdle
+	GracefulShutdownTimeout time.Duration
+
+	SocketFactory SocketFactory
+	Logger        Logger
+	Metrics       Metrics
+}
+
+const maxRetriesForUnprocessed = 3
+
+// Client is an HTTP/2 client for APNs. Clients are long-lived and safe to share.
+type Client struct {
+	pool    *pool
+	logger  Logger
+	metrics Metrics
+
+	mu     sync.Mutex
+	closed bool
+}
+
+// NewClient builds a client for the notification gateway (default port 443).
+func NewClient(opts ClientOptions) (*Client, error) {
+	return newClient(opts, DefaultAPNSPort)
+}
+
+func newClient(opts ClientOptions, defaultPort int) (*Client, error) {
+	if opts.Host == "" {
+		return nil, fmt.Errorf("apnskit: no APNs server address specified")
+	}
+	if opts.SigningKey == nil && opts.ClientCredentials == nil {
+		return nil, fmt.Errorf("apnskit: provide a signing key or TLS credentials")
+	}
+	if opts.SigningKey != nil && opts.ClientCredentials != nil {
+		return nil, fmt.Errorf("apnskit: provide a signing key or TLS credentials, not both")
+	}
+	capacity := opts.ConcurrentConnections
+	if capacity == 0 {
+		capacity = 1
+	}
+	if capacity < 1 {
+		return nil, fmt.Errorf("apnskit: ConcurrentConnections must be positive")
+	}
+	logger := opts.Logger
+	if logger == nil {
+		logger = noopLogger{}
+	}
+	metrics := opts.Metrics
+	if metrics == nil {
+		metrics = NoopMetrics{}
+	}
+	port := opts.Port
+	if port == 0 {
+		port = defaultPort
+	}
+	closeAfterIdle := opts.CloseAfterIdle
+	if closeAfterIdle == 0 {
+		closeAfterIdle = DefaultCloseAfterIdle
+	}
+	tokenExpiration := opts.TokenExpiration
+	if tokenExpiration == 0 {
+		tokenExpiration = DefaultTokenExpiration
+	}
+
+	var tokenProvider *TokenProvider
+	if opts.SigningKey != nil {
+		tokenProvider = NewTokenProvider(opts.SigningKey, tokenExpiration)
+	}
+
+	tlsConfig := opts.TLSConfig
+	if tlsConfig == nil {
+		built, err := buildTLSConfig(opts)
+		if err != nil {
+			return nil, err
+		}
+		tlsConfig = func() *tls.Config { return built.Clone() }
+	}
+
+	connOpts := connectionOptions{
+		host:                    opts.Host,
+		port:                    port,
+		tlsConfig:               tlsConfig,
+		connectionTimeout:       opts.ConnectionTimeout,
+		closeAfterIdle:          closeAfterIdle,
+		gracefulShutdownTimeout: opts.GracefulShutdownTimeout,
+		tokenProvider:           tokenProvider,
+		socketFactory:           opts.SocketFactory,
+		logger:                  logger,
+	}
+
+	p := newPool(func(ctx context.Context) (*connection, error) {
+		c, err := dialConnection(ctx, connOpts)
+		if err != nil {
+			metrics.ConnectionCreationFailed()
+			return nil, err
+		}
+		metrics.ConnectionAdded()
+		return c, nil
+	}, capacity, logger)
+
+	return &Client{pool: p, logger: logger, metrics: metrics}, nil
+}
+
+func buildTLSConfig(opts ClientOptions) (*tls.Config, error) {
+	cfg := &tls.Config{
+		MinVersion: tls.VersionTLS12,
+		NextProtos: []string{"h2"},
+		ServerName: opts.Host,
+	}
+	if len(opts.TrustedServerCertificates) > 0 {
+		pool := x509.NewCertPool()
+		for _, pem := range opts.TrustedServerCertificates {
+			if !pool.AppendCertsFromPEM(pem) {
+				return nil, fmt.Errorf("apnskit: could not parse a trusted certificate")
+			}
+		}
+		cfg.RootCAs = pool
+	}
+	if opts.ClientCredentials != nil {
+		cert, err := tls.X509KeyPair(opts.ClientCredentials.CertificatePEM, opts.ClientCredentials.PrivateKeyPEM)
+		if err != nil {
+			return nil, fmt.Errorf("apnskit: could not load client credentials: %w", err)
+		}
+		cfg.Certificates = []tls.Certificate{cert}
+	}
+	return cfg, nil
+}
+
+// Close gracefully shuts down the client, closing all connections.
+func (c *Client) Close() {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return
+	}
+	c.closed = true
+	c.mu.Unlock()
+	c.logger.Info("shutting down APNs client")
+	c.pool.close()
+}
+
+// IsClosed reports whether Close has been called.
+func (c *Client) IsClosed() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.closed
+}
+
+func (c *Client) request(ctx context.Context, headers map[string]string, body []byte, onWritten func()) (*rawResponse, error) {
+	if c.IsClosed() {
+		return nil, ErrClientClosed
+	}
+	for attempt := 0; ; attempt++ {
+		conn, err := c.pool.acquire(ctx)
+		if err != nil {
+			if c.IsClosed() && (errors.Is(err, ErrPoolClosed) || errors.Is(err, ErrConnectionNotUsable)) {
+				return nil, ErrClientClosed
+			}
+			return nil, err
+		}
+		resp, err := conn.request(ctx, headers, body, onWritten)
+		if err == nil {
+			return resp, nil
+		}
+		// Retry only failures that prove the request was not processed
+		// (refused stream, GOAWAY above last-stream-ID, connection closing
+		// before submission). Ambiguous outcomes (ErrDeliveryUnknown) and
+		// cancellation are returned to the caller untouched.
+		unprocessed := errors.Is(err, ErrRefusedStream) || errors.Is(err, ErrConnectionNotUsable)
+		if unprocessed && !c.IsClosed() && attempt < maxRetriesForUnprocessed {
+			c.logger.Debug("request not processed; retrying", "error", err)
+			continue
+		}
+		if c.IsClosed() && (errors.Is(err, ErrConnectionNotUsable) || errors.Is(err, ErrPoolClosed)) {
+			return nil, ErrClientClosed
+		}
+		return nil, err
+	}
+}
+
+// SendNotification sends a push notification. It resolves with the gateway's
+// accept/reject decision. Rejection handling depends on the status: 400/404/
+// 405/410/413 rejections are permanent for the unchanged notification; 403
+// calls for fixing authentication (an expired provider token is refreshed
+// automatically); 429 means throttling (back off, then retry); 500 and 503 are
+// transient (retry later).
+//
+// An error means the request did not complete. ErrRefusedStream and
+// ErrConnectionNotUsable are known-unprocessed and retried automatically;
+// ErrDeliveryUnknown means APNs may have processed the request, so resending
+// may duplicate delivery.
+func (c *Client) SendNotification(ctx context.Context, n *Notification) (*Response, error) {
+	if c.IsClosed() {
+		return nil, ErrClientClosed
+	}
+	start := time.Now()
+	raw, err := c.request(ctx, buildNotificationHeaders(n), []byte(n.Payload), func() {
+		c.metrics.NotificationSent(n.Topic)
+	})
+	if err != nil {
+		c.metrics.WriteFailure(n.Topic)
+		return nil, err
+	}
+	resp := parseNotificationResponse(n, raw)
+	c.metrics.NotificationAcknowledged(resp, time.Since(start).Milliseconds())
+	return resp, nil
+}
+
+// SendBroadcastNotification broadcasts a Live Activity update to a channel (iOS 18+).
+func (c *Client) SendBroadcastNotification(ctx context.Context, n *BroadcastNotification) (*BroadcastResponse, error) {
+	if c.IsClosed() {
+		return nil, ErrClientClosed
+	}
+	headers, err := buildBroadcastHeaders(n)
+	if err != nil {
+		return nil, err
+	}
+	start := time.Now()
+	raw, err := c.request(ctx, headers, []byte(n.Payload), func() {
+		c.metrics.NotificationSent(n.BundleID)
+	})
+	if err != nil {
+		c.metrics.WriteFailure(n.BundleID)
+		return nil, err
+	}
+	resp := parseBroadcastResponse(n, raw)
+	c.metrics.BroadcastAcknowledged(resp, time.Since(start).Milliseconds())
+	return resp, nil
+}

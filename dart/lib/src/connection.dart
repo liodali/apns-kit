@@ -1,0 +1,341 @@
+/// A single HTTP/2 connection to the APNs gateway.
+library;
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:http2/transport.dart';
+
+import 'auth.dart';
+import 'errors.dart';
+import 'logger.dart';
+import 'notification.dart';
+
+/// Opens the raw (pre-TLS) socket to the APNs server, e.g. through a proxy. The
+/// connection wraps the returned socket in TLS itself.
+typedef ApnsSocketFactory = Future<Socket> Function(String host, int port);
+
+/// Options for an [ApnsConnection].
+class ApnsConnectionOptions {
+  final String host;
+  final int port;
+
+  /// Builds the TLS context for each new connection. A function (rather than a
+  /// fixed context) lets credentials or trusted certificates rotate without
+  /// recreating the client.
+  final SecurityContext Function() securityContext;
+
+  final Duration? connectionTimeout;
+  final Duration closeAfterIdle;
+  final Duration? gracefulShutdownTimeout;
+  final AuthenticationTokenProvider? tokenProvider;
+  final ApnsSocketFactory? socketFactory;
+  final ApnsLogger logger;
+
+  /// An optional custom certificate-verification hook, passed to
+  /// [SecureSocket.connect]/[SecureSocket.secure]. Use it for certificate
+  /// pinning or to trust a private CA. Returning `true` accepts a certificate
+  /// the default verification rejected; returning `false` rejects it.
+  final bool Function(X509Certificate)? onBadCertificate;
+
+  ApnsConnectionOptions({
+    required this.host,
+    required this.port,
+    required this.securityContext,
+    this.connectionTimeout,
+    this.closeAfterIdle = const Duration(seconds: 60),
+    this.gracefulShutdownTimeout,
+    this.tokenProvider,
+    this.socketFactory,
+    this.logger = const NoopLogger(),
+    this.onBadCertificate,
+  });
+}
+
+/// Whether an ALPN result is acceptable for HTTP/2. A `null` result is accepted
+/// (some runtimes do not report the negotiated protocol); an explicit non-`h2`
+/// protocol such as `http/1.1` is rejected.
+bool isHttp2Alpn(String? protocol) => protocol == null || protocol == 'h2';
+
+/// RST_STREAM error code REFUSED_STREAM: the server never processed the stream.
+const _refusedStream = 7;
+
+const _expiredProviderTokenReason = 'ExpiredProviderToken';
+
+/// A single HTTP/2 connection to the APNs gateway. Notifications are
+/// multiplexed over the connection as concurrent streams; the server's
+/// `SETTINGS_MAX_CONCURRENT_STREAMS` limit is enforced by the HTTP/2
+/// implementation, which queues streams beyond the limit.
+class ApnsConnection {
+  final SecureSocket _socket;
+  final ClientTransportConnection _transport;
+  final ApnsConnectionOptions _options;
+
+  bool _closing = false;
+  bool _closed = false;
+  int _inFlightCount = 0;
+  Timer? _idleTimer;
+  Future<void>? _closeFuture;
+  final Completer<void> _closedCompleter = Completer<void>();
+  final List<void Function()> _closeListeners = [];
+
+  ApnsConnection._(this._socket, this._transport, this._options) {
+    _socket.done.then((_) => _handleClosed()).catchError((Object _) => _handleClosed());
+    _armIdleTimer();
+  }
+
+  void _handleClosed() {
+    if (_closed) return;
+    _closed = true;
+    _clearIdleTimer();
+    _options.logger.debug('APNs connection closed.');
+    final listeners = List.of(_closeListeners);
+    _closeListeners.clear();
+    for (final listener in listeners) {
+      listener();
+    }
+    if (!_closedCompleter.isCompleted) _closedCompleter.complete();
+  }
+
+  /// Opens a connection and resolves once the server's first SETTINGS frame
+  /// has arrived.
+  static Future<ApnsConnection> connect(ApnsConnectionOptions options) {
+    Socket? rawSocket;
+    SecureSocket? tlsSocket;
+    var abandoned = false;
+
+    Future<ApnsConnection> attempt() async {
+      final context = options.securityContext();
+      final SecureSocket socket;
+      if (options.socketFactory != null) {
+        final raw = await options.socketFactory!(options.host, options.port);
+        rawSocket = raw;
+        if (abandoned) {
+          raw.destroy();
+          throw ConnectionTimeoutError(options.connectionTimeout ?? Duration.zero);
+        }
+        socket = await SecureSocket.secure(raw,
+            context: context,
+            host: options.host,
+            supportedProtocols: ['h2'],
+            onBadCertificate: options.onBadCertificate);
+      } else {
+        socket = await SecureSocket.connect(options.host, options.port,
+            context: context,
+            supportedProtocols: ['h2'],
+            onBadCertificate: options.onBadCertificate);
+      }
+      tlsSocket = socket;
+
+      if (!isHttp2Alpn(socket.selectedProtocol)) {
+        socket.destroy();
+        throw ApnsError('The server did not negotiate HTTP/2 via ALPN '
+            '(got ${socket.selectedProtocol}).');
+      }
+
+      final transport = ClientTransportConnection.viaSocket(socket);
+      await transport.onInitialPeerSettingsReceived;
+
+      if (abandoned) {
+        socket.destroy();
+        throw ConnectionTimeoutError(options.connectionTimeout ?? Duration.zero);
+      }
+
+      return ApnsConnection._(socket, transport, options);
+    }
+
+    final timeout = options.connectionTimeout;
+    if (timeout == null || timeout <= Duration.zero) {
+      return attempt();
+    }
+
+    return attempt().timeout(timeout, onTimeout: () {
+      abandoned = true;
+      rawSocket?.destroy();
+      tlsSocket?.destroy();
+      throw ConnectionTimeoutError(timeout);
+    });
+  }
+
+  /// `true` while the connection can accept new notifications.
+  bool get isUsable => !_closing && !_closed && _transport.isOpen;
+
+  /// The number of notifications sent on this connection that are still
+  /// waiting for a reply.
+  int get inFlight => _inFlightCount;
+
+  /// Registers a listener that is called once when the connection has closed.
+  void onClose(void Function() listener) {
+    if (_closed) {
+      listener();
+    } else {
+      _closeListeners.add(listener);
+    }
+  }
+
+  /// Sends a request and resolves with the server's reply. Adds the provider
+  /// token for token-based authentication. Throws if the stream closed before
+  /// a reply arrived.
+  ///
+  /// [body] is the request body, or `null` for requests without one.
+  /// [onWritten] is called once the request has been fully written to the
+  /// connection.
+  Future<ApnsRawResponse> request(Map<String, String> headers, List<int>? body,
+      {void Function()? onWritten}) {
+    if (!isUsable) {
+      return Future.error(ConnectionNotUsableError());
+    }
+
+    final tokenProvider = _options.tokenProvider;
+    final authenticationToken = tokenProvider?.getToken();
+    final requestHeaders = {
+      ...headers,
+      if (authenticationToken != null)
+        'authorization': authenticationToken.authorizationHeader,
+    };
+
+    _clearIdleTimer();
+    _inFlightCount++;
+
+    final completer = Completer<ApnsRawResponse>();
+    void settle(void Function() complete) {
+      if (completer.isCompleted) return;
+      _inFlightCount--;
+      _armIdleTimer();
+      complete();
+    }
+
+    final ClientTransportStream stream;
+    try {
+      stream = _transport.makeRequest(
+        requestHeaders.entries
+            .map((entry) => Header.ascii(entry.key, entry.value))
+            .toList(),
+        endStream: body == null,
+      );
+    } catch (error) {
+      settle(() => completer.completeError(
+          isUsable ? error : ConnectionNotUsableError()));
+      return completer.future;
+    }
+
+    Map<String, String>? responseHeaders;
+    final chunks = BytesBuilder(copy: false);
+
+    void finish() {
+      if (responseHeaders == null || completer.isCompleted) return;
+      final response = ApnsRawResponse(
+        int.parse(responseHeaders![':status']!),
+        responseHeaders!,
+        chunks.takeBytes(),
+      );
+      settle(() => completer.complete(response));
+
+      if (authenticationToken != null &&
+          response.statusCode == 403 &&
+          parseErrorBody(response.body).reason == _expiredProviderTokenReason) {
+        // Once APNs considers a connection's token expired, it "wedges" the
+        // connection; the only way forward is a new token on a new connection.
+        _options.logger.warn(
+            'APNs server reports the authentication token has expired; closing connection.');
+        tokenProvider?.invalidate(authenticationToken);
+        unawaited(close());
+      }
+    }
+
+    stream.onTerminated = (int? errorCode) {
+      if (completer.isCompleted) return;
+      if (errorCode == _refusedStream && responseHeaders == null) {
+        // The server reduced MAX_CONCURRENT_STREAMS while this stream was in
+        // flight; it was never processed.
+        settle(() => completer.completeError(RefusedStreamError()));
+      } else {
+        settle(() => completer.completeError(StreamClosedBeforeReplyError()));
+      }
+    };
+
+    stream.incomingMessages.listen(
+      (message) {
+        if (message is HeadersStreamMessage) {
+          if (responseHeaders == null) {
+            responseHeaders = {
+              for (final header in message.headers)
+                utf8.decode(header.name): utf8.decode(header.value),
+            };
+          }
+          if (message.endStream) finish();
+        } else if (message is DataStreamMessage) {
+          chunks.add(message.bytes);
+          if (message.endStream) finish();
+        }
+      },
+      onError: (Object error) {
+        settle(() =>
+            completer.completeError(StreamClosedBeforeReplyError(cause: error)));
+      },
+      onDone: () {
+        if (!completer.isCompleted) {
+          settle(() => completer.completeError(StreamClosedBeforeReplyError()));
+        }
+      },
+    );
+
+    if (body != null) {
+      stream.sendData(body, endStream: true);
+    }
+    onWritten?.call();
+
+    return completer.future;
+  }
+
+  /// Closes the connection gracefully: no new notifications are accepted, and
+  /// notifications already in flight are allowed to finish (up to the graceful
+  /// shutdown timeout, if one was configured).
+  Future<void> close() {
+    if (_closeFuture == null) {
+      _closing = true;
+      _clearIdleTimer();
+
+      if (!_closed) {
+        final timeout = _options.gracefulShutdownTimeout;
+        if (timeout != null && timeout >= Duration.zero) {
+          final timer = Timer(timeout, () {
+            _transport.terminate().catchError((Object _) {});
+            _socket.destroy();
+          });
+          unawaited(_closedCompleter.future.then((_) => timer.cancel()));
+        }
+        _transport.finish().then((_) {
+          _socket.destroy();
+        }).catchError((Object _) {
+          _socket.destroy();
+        });
+      }
+
+      _closeFuture = _closedCompleter.future;
+    }
+    return _closeFuture!;
+  }
+
+  void _armIdleTimer() {
+    final closeAfterIdle = _options.closeAfterIdle;
+    if (closeAfterIdle <= Duration.zero ||
+        _inFlightCount > 0 ||
+        _closing ||
+        _closed) {
+      return;
+    }
+    _clearIdleTimer();
+    _idleTimer = Timer(closeAfterIdle, () {
+      _options.logger.debug('Closing idle APNs connection.');
+      unawaited(close());
+    });
+  }
+
+  void _clearIdleTimer() {
+    _idleTimer?.cancel();
+    _idleTimer = null;
+  }
+}
