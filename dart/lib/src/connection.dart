@@ -40,6 +40,13 @@ class ApnsConnectionOptions {
   /// the default verification rejected; returning `false` rejects it.
   final bool Function(X509Certificate)? onBadCertificate;
 
+  /// Accept a missing (`null`) ALPN result as HTTP/2. Some Dart runtimes do not
+  /// report the negotiated protocol (verified: `selectedProtocol` is `null` even
+  /// when `h2` is negotiated), so this defaults to `true` for compatibility (D3).
+  /// Set to `false` to require an explicit `h2` on runtimes that report ALPN. An
+  /// explicit non-`h2` protocol (for example `http/1.1`) is always rejected.
+  final bool allowMissingAlpn;
+
   ApnsConnectionOptions({
     required this.host,
     required this.port,
@@ -51,13 +58,16 @@ class ApnsConnectionOptions {
     this.socketFactory,
     this.logger = const NoopLogger(),
     this.onBadCertificate,
+    this.allowMissingAlpn = true,
   });
 }
 
-/// Whether an ALPN result is acceptable for HTTP/2. A `null` result is accepted
-/// (some runtimes do not report the negotiated protocol); an explicit non-`h2`
-/// protocol such as `http/1.1` is rejected.
-bool isHttp2Alpn(String? protocol) => protocol == null || protocol == 'h2';
+/// Whether an ALPN result is acceptable for HTTP/2. By default the negotiated
+/// protocol must be exactly `h2`; an explicit non-`h2` protocol such as
+/// `http/1.1` is rejected. A missing (`null`) result is accepted only when
+/// [allowMissing] is set (D3 compatibility escape hatch).
+bool isHttp2Alpn(String? protocol, {bool allowMissing = false}) =>
+    protocol == 'h2' || (allowMissing && protocol == null);
 
 /// RST_STREAM error code REFUSED_STREAM: the server never processed the stream.
 const _refusedStream = 7;
@@ -137,10 +147,11 @@ class ApnsConnection {
           throw ConnectionTimeoutError(options.connectionTimeout ?? Duration.zero);
         }
 
-        if (!isHttp2Alpn(socket.selectedProtocol)) {
+        final protocol = socket.selectedProtocol;
+        if (!isHttp2Alpn(protocol, allowMissing: options.allowMissingAlpn)) {
           socket.destroy();
           throw ApnsError('The server did not negotiate HTTP/2 via ALPN '
-              '(got ${socket.selectedProtocol}).');
+              '(got $protocol).');
         }
 
         final transport = ClientTransportConnection.viaSocket(socket);

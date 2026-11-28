@@ -93,6 +93,12 @@ class ApnsHttp2ClientOptions {
   /// Returning `true` accepts a certificate the default verification rejected.
   final bool Function(X509Certificate)? onBadCertificate;
 
+  /// Accept a missing (`null`) ALPN result as HTTP/2. Defaults to `true` because
+  /// some Dart runtimes do not report the negotiated protocol (D3). Set to
+  /// `false` to require an explicit `h2`. An explicit non-`h2` protocol is always
+  /// rejected.
+  final bool allowMissingAlpn;
+
   /// Receives metrics about the client's behavior and performance.
   final ApnsClientMetricsListener? metricsListener;
 
@@ -113,6 +119,7 @@ class ApnsHttp2ClientOptions {
     this.gracefulShutdownTimeout,
     this.socketFactory,
     this.onBadCertificate,
+    this.allowMissingAlpn = true,
     this.metricsListener,
     this.logger = const NoopLogger(),
   });
@@ -186,6 +193,7 @@ abstract class ApnsHttp2Client {
       socketFactory: options.socketFactory,
       logger: options.logger,
       onBadCertificate: options.onBadCertificate,
+      allowMissingAlpn: options.allowMissingAlpn,
     );
 
     return ApnsConnectionPool(
