@@ -193,6 +193,7 @@ abstract class ApnsHttp2Client {
       options.concurrentConnections,
       options.metricsListener ?? const NoopMetricsListener(),
       options.logger,
+      shutdownDeadline: options.gracefulShutdownTimeout ?? const Duration(seconds: 30),
     );
   }
 

@@ -108,42 +108,56 @@ class ApnsConnection {
 
     Future<ApnsConnection> attempt() async {
       final context = options.securityContext();
-      final SecureSocket socket;
-      if (options.socketFactory != null) {
-        final raw = await options.socketFactory!(options.host, options.port);
-        rawSocket = raw;
+      try {
+        final SecureSocket socket;
+        if (options.socketFactory != null) {
+          final raw = await options.socketFactory!(options.host, options.port);
+          rawSocket = raw;
+          if (abandoned) {
+            raw.destroy();
+            throw ConnectionTimeoutError(options.connectionTimeout ?? Duration.zero);
+          }
+          socket = await SecureSocket.secure(raw,
+              context: context,
+              host: options.host,
+              supportedProtocols: ['h2'],
+              onBadCertificate: options.onBadCertificate);
+        } else {
+          socket = await SecureSocket.connect(options.host, options.port,
+              context: context,
+              supportedProtocols: ['h2'],
+              onBadCertificate: options.onBadCertificate);
+        }
+        tlsSocket = socket;
+
+        // D1: a timeout may have fired during TLS setup. Check immediately so a
+        // late socket is destroyed now rather than waiting for peer SETTINGS.
         if (abandoned) {
-          raw.destroy();
+          socket.destroy();
           throw ConnectionTimeoutError(options.connectionTimeout ?? Duration.zero);
         }
-        socket = await SecureSocket.secure(raw,
-            context: context,
-            host: options.host,
-            supportedProtocols: ['h2'],
-            onBadCertificate: options.onBadCertificate);
-      } else {
-        socket = await SecureSocket.connect(options.host, options.port,
-            context: context,
-            supportedProtocols: ['h2'],
-            onBadCertificate: options.onBadCertificate);
+
+        if (!isHttp2Alpn(socket.selectedProtocol)) {
+          socket.destroy();
+          throw ApnsError('The server did not negotiate HTTP/2 via ALPN '
+              '(got ${socket.selectedProtocol}).');
+        }
+
+        final transport = ClientTransportConnection.viaSocket(socket);
+        await transport.onInitialPeerSettingsReceived;
+
+        if (abandoned) {
+          socket.destroy();
+          throw ConnectionTimeoutError(options.connectionTimeout ?? Duration.zero);
+        }
+
+        return ApnsConnection._(socket, transport, options);
+      } catch (_) {
+        // Exception-safe cleanup: never leak a raw or TLS socket on failed setup.
+        rawSocket?.destroy();
+        tlsSocket?.destroy();
+        rethrow;
       }
-      tlsSocket = socket;
-
-      if (!isHttp2Alpn(socket.selectedProtocol)) {
-        socket.destroy();
-        throw ApnsError('The server did not negotiate HTTP/2 via ALPN '
-            '(got ${socket.selectedProtocol}).');
-      }
-
-      final transport = ClientTransportConnection.viaSocket(socket);
-      await transport.onInitialPeerSettingsReceived;
-
-      if (abandoned) {
-        socket.destroy();
-        throw ConnectionTimeoutError(options.connectionTimeout ?? Duration.zero);
-      }
-
-      return ApnsConnection._(socket, transport, options);
     }
 
     final timeout = options.connectionTimeout;

@@ -28,9 +28,12 @@ class ApnsConnectionPool {
   final Set<void Function()> _pendingDelays = {};
   bool _closed = false;
   Future<void>? _closeFuture;
+  final Duration _shutdownDeadline;
 
   ApnsConnectionPool(
-      this._connectionFactory, this._capacity, this._metricsListener, this._logger);
+      this._connectionFactory, this._capacity, this._metricsListener, this._logger,
+      {Duration shutdownDeadline = const Duration(seconds: 30)})
+      : _shutdownDeadline = shutdownDeadline;
 
   Future<ApnsConnection> acquire() {
     if (_closed) {
@@ -62,13 +65,22 @@ class ApnsConnectionPool {
         wake();
       }
       _closeFuture = () async {
-        await Future.wait(_connections.map((connection) => connection.close()));
-        await Future.wait(_pendingCreations.map(
-            (creation) => creation.then<void>((_) {}, onError: (Object _) {})));
+        // Fail queued acquisitions promptly rather than after setup finishes (D4).
         for (final waiter in List.of(_waiters)) {
-          waiter.completeError(PoolClosedError());
+          if (!waiter.isCompleted) waiter.completeError(PoolClosedError());
         }
         _waiters.clear();
+        // Close established connections, draining in-flight notifications.
+        await Future.wait(_connections.map((connection) => connection.close()));
+        // Give pending setups a bounded chance to finish. Late creations clean
+        // themselves up via the _closed check in _createConnection; never block
+        // shutdown indefinitely on a setup that has no connection timeout (D4).
+        final pending = List.of(_pendingCreations);
+        if (pending.isNotEmpty) {
+          await Future.wait(pending.map(
+                  (creation) => creation.then<void>((_) {}, onError: (Object _) {})))
+              .timeout(_shutdownDeadline, onTimeout: () => <void>[]);
+        }
       }();
     }
     return _closeFuture!;
