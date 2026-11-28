@@ -5,6 +5,7 @@ import 'dart:convert';
 
 import 'auth.dart';
 import 'base_client.dart';
+import 'cancellation.dart';
 import 'connection.dart';
 import 'constants.dart';
 import 'errors.dart';
@@ -51,7 +52,8 @@ class ApnsClient extends ApnsHttp2Client {
   /// submitted but no reply arrived — APNs may have processed it, so resending
   /// may duplicate delivery.
   Future<PushNotificationResponse> sendNotification(
-      ApnsPushNotification notification) async {
+      ApnsPushNotification notification,
+      {ApnsCancellation? cancellation}) async {
     if (isClosed) {
       throw ClientClosedError();
     }
@@ -64,6 +66,7 @@ class ApnsClient extends ApnsHttp2Client {
           buildNotificationHeaders(notification),
           utf8.encode(notification.payload),
           onWritten: () => metricsListener.handleNotificationSent(notification.topic),
+          cancellation: cancellation,
         ),
         logger,
       );
@@ -81,7 +84,8 @@ class ApnsClient extends ApnsHttp2Client {
   ///
   /// See https://developer.apple.com/documentation/usernotifications/sending-broadcast-push-notification-requests-to-apns
   Future<BroadcastNotificationResponse> sendBroadcastNotification(
-      ApnsBroadcastNotification notification) async {
+      ApnsBroadcastNotification notification,
+      {ApnsCancellation? cancellation}) async {
     if (isClosed) {
       throw ClientClosedError();
     }
@@ -95,6 +99,7 @@ class ApnsClient extends ApnsHttp2Client {
           utf8.encode(notification.payload),
           onWritten: () =>
               metricsListener.handleNotificationSent(notification.bundleId),
+          cancellation: cancellation,
         ),
       );
       metricsListener.handleBroadcastNotificationAcknowledged(

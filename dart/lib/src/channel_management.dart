@@ -4,6 +4,7 @@ library;
 import 'dart:convert';
 
 import 'base_client.dart';
+import 'cancellation.dart';
 import 'constants.dart';
 import 'errors.dart';
 import 'notification.dart';
@@ -94,7 +95,7 @@ class ApnsChannelManagementClient extends ApnsHttp2Client {
   /// changed later.
   Future<CreatedChannel> createChannel(
       String bundleId, MessageStoragePolicy messageStoragePolicy,
-      {String? apnsRequestId}) async {
+      {String? apnsRequestId, ApnsCancellation? cancellation}) async {
     final response = await _send(
       {':method': 'POST', ':path': _appPath(bundleId, 'channels')},
       apnsRequestId,
@@ -103,6 +104,7 @@ class ApnsChannelManagementClient extends ApnsHttp2Client {
         'push-type': _channelPushType,
       })),
       201,
+      cancellation: cancellation,
     );
 
     final channelId = response.header('apns-channel-id');
@@ -114,7 +116,7 @@ class ApnsChannelManagementClient extends ApnsHttp2Client {
 
   /// Reads a channel's configuration.
   Future<ChannelConfiguration> readChannel(String bundleId, String channelId,
-      {String? apnsRequestId}) async {
+      {String? apnsRequestId, ApnsCancellation? cancellation}) async {
     final response = await _send(
       {
         ':method': 'GET',
@@ -124,6 +126,7 @@ class ApnsChannelManagementClient extends ApnsHttp2Client {
       apnsRequestId,
       null,
       200,
+      cancellation: cancellation,
     );
 
     final body = jsonDecode(utf8.decode(response.body)) as Map<String, Object?>;
@@ -139,7 +142,7 @@ class ApnsChannelManagementClient extends ApnsHttp2Client {
   /// Deletes a channel. This can't be undone, and APNs may still deliver
   /// messages it already stored for the channel.
   Future<String?> deleteChannel(String bundleId, String channelId,
-      {String? apnsRequestId}) async {
+      {String? apnsRequestId, ApnsCancellation? cancellation}) async {
     final response = await _send(
       {
         ':method': 'DELETE',
@@ -149,6 +152,7 @@ class ApnsChannelManagementClient extends ApnsHttp2Client {
       apnsRequestId,
       null,
       204,
+      cancellation: cancellation,
     );
     return response.header('apns-request-id');
   }
@@ -156,12 +160,13 @@ class ApnsChannelManagementClient extends ApnsHttp2Client {
   /// Lists the IDs of every active channel of an app.
   Future<({List<String> channels, String? apnsRequestId})> listChannels(
       String bundleId,
-      {String? apnsRequestId}) async {
+      {String? apnsRequestId, ApnsCancellation? cancellation}) async {
     final response = await _send(
       {':method': 'GET', ':path': _appPath(bundleId, 'all-channels')},
       apnsRequestId,
       null,
       200,
+      cancellation: cancellation,
     );
 
     final body = response.body.isNotEmpty
@@ -175,11 +180,12 @@ class ApnsChannelManagementClient extends ApnsHttp2Client {
   }
 
   Future<ApnsRawResponse> _send(Map<String, String> headers,
-      String? apnsRequestId, List<int>? body, int expectedStatus) async {
+      String? apnsRequestId, List<int>? body, int expectedStatus,
+      {ApnsCancellation? cancellation}) async {
     final requestHeaders = apnsRequestId != null
         ? {...headers, 'apns-request-id': apnsRequestId}
         : headers;
-    final response = await request(requestHeaders, body);
+    final response = await request(requestHeaders, body, cancellation: cancellation);
 
     if (response.statusCode != expectedStatus) {
       throw ChannelManagementError(

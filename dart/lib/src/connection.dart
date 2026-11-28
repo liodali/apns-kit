@@ -9,6 +9,7 @@ import 'dart:typed_data';
 import 'package:http2/transport.dart';
 
 import 'auth.dart';
+import 'cancellation.dart';
 import 'errors.dart';
 import 'logger.dart';
 import 'notification.dart';
@@ -208,9 +209,12 @@ class ApnsConnection {
   /// [onWritten] is called once the request has been fully written to the
   /// connection.
   Future<ApnsRawResponse> request(Map<String, String> headers, List<int>? body,
-      {void Function()? onWritten}) {
+      {void Function()? onWritten, ApnsCancellation? cancellation}) {
     if (!isUsable) {
       return Future.error(ConnectionNotUsableError());
+    }
+    if (cancellation != null && cancellation.isCancelled) {
+      return Future.error(RequestCancelledError());
     }
 
     final tokenProvider = _options.tokenProvider;
@@ -225,6 +229,9 @@ class ApnsConnection {
     _inFlightCount++;
 
     final completer = Completer<ApnsRawResponse>();
+    // Once the request stream exists, the request may reach APNs; a later
+    // cancellation must report delivery as unknown (D2).
+    var submitted = false;
     void settle(void Function() complete) {
       if (completer.isCompleted) return;
       _inFlightCount--;
@@ -244,6 +251,17 @@ class ApnsConnection {
       settle(() => completer.completeError(
           isUsable ? error : ConnectionNotUsableError()));
       return completer.future;
+    }
+
+    submitted = true;
+    if (cancellation != null) {
+      cancellation.onCancel(() {
+        if (completer.isCompleted) return;
+        // Reset only this stream (RST_STREAM CANCEL), never the connection.
+        stream.terminate();
+        settle(() => completer
+            .completeError(RequestCancelledError(deliveryUnknown: submitted)));
+      });
     }
 
     Map<String, String>? responseHeaders;

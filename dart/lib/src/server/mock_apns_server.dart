@@ -53,6 +53,10 @@ class MockApnsServer {
 
   final ApnsLogger logger;
 
+  /// Artificial delay before the server replies to each request. Useful for
+  /// exercising cancellation and stalled-response behavior in tests.
+  final Duration responseDelay;
+
   SecureServerSocket? _serverSocket;
   final List<SecureSocket> _sockets = [];
   final List<ServerTransportConnection> _connections = [];
@@ -65,6 +69,7 @@ class MockApnsServer {
     this.requestClientCertificate = false,
     this.clientCaPem = const [],
     this.logger = const NoopLogger(),
+    this.responseDelay = Duration.zero,
   });
 
   /// The port the server is listening on, or `null` before [start].
@@ -175,6 +180,10 @@ class MockApnsServer {
       return;
     }
     if (headers == null) return;
+
+    if (responseDelay > Duration.zero) {
+      await Future<void>.delayed(responseDelay);
+    }
 
     final requestHeaders = headers!;
     final payload = chunks.takeBytes();

@@ -6,6 +6,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'auth.dart';
+import 'cancellation.dart';
 import 'connection.dart';
 import 'constants.dart';
 import 'errors.dart';
@@ -230,21 +231,32 @@ abstract class ApnsHttp2Client {
   /// need be) when the server did not process it. Throws [ClientClosedError]
   /// once the client is closed.
   Future<ApnsRawResponse> request(Map<String, String> headers, List<int>? body,
-      {void Function()? onWritten}) async {
+      {void Function()? onWritten, ApnsCancellation? cancellation}) async {
     if (_closed) {
       throw ClientClosedError();
+    }
+    if (cancellation != null && cancellation.isCancelled) {
+      throw RequestCancelledError();
     }
 
     try {
       for (var attempt = 0;; attempt++) {
-        final connection = await _pool.acquire();
+        final connection = await _pool.acquire(cancellation: cancellation);
 
         try {
-          return await connection.request(headers, body, onWritten: onWritten);
+          return await connection.request(headers, body,
+              onWritten: onWritten, cancellation: cancellation);
         } catch (error) {
+          // A cancelled request may have been submitted; never replay it (D2).
+          if (error is RequestCancelledError) {
+            rethrow;
+          }
           final unprocessed =
               error is RefusedStreamError || error is ConnectionNotUsableError;
-          if (unprocessed && !_closed && attempt < _maxRetriesForUnprocessedRequests) {
+          if (unprocessed &&
+              !_closed &&
+              !(cancellation?.isCancelled ?? false) &&
+              attempt < _maxRetriesForUnprocessedRequests) {
             logger.debug('Request was not processed by the server; retrying.', error);
             continue;
           }

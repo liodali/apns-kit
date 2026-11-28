@@ -32,6 +32,22 @@ class PoolClosedError extends ApnsError {
       : super('Connection pool has closed and no more connections may be acquired.');
 }
 
+/// Raised when a request is cancelled through a cancellation signal.
+///
+/// [deliveryUnknown] is true when the request may already have been submitted to
+/// APNs before cancellation: it was not retracted and will not be retried, so
+/// resending may duplicate delivery. It is false when cancellation happened
+/// before submission (while queued or connecting), which is provably unprocessed.
+class RequestCancelledError extends ApnsError {
+  final bool deliveryUnknown;
+
+  RequestCancelledError({this.deliveryUnknown = false})
+      : super(deliveryUnknown
+            ? 'The request was cancelled after it may have been submitted to APNs; '
+                'delivery is unknown and it will not be retried.'
+            : 'The request was cancelled before it was submitted to APNs.');
+}
+
 /// Raised when a connection could not be established within the configured
 /// connection timeout.
 class ConnectionTimeoutError extends ApnsError {

@@ -5,6 +5,7 @@ import 'dart:async';
 import 'dart:math';
 
 import 'connection.dart';
+import 'cancellation.dart';
 import 'errors.dart';
 import 'logger.dart';
 
@@ -45,13 +46,34 @@ class ApnsConnectionPool {
       {Duration shutdownDeadline = const Duration(seconds: 30)})
       : _shutdownDeadline = shutdownDeadline;
 
-  Future<ApnsConnection> acquire() {
+  Future<ApnsConnection> acquire({ApnsCancellation? cancellation}) {
     if (_closed) {
       return Future.error(PoolClosedError());
     }
+    if (cancellation != null && cancellation.isCancelled) {
+      return Future.error(RequestCancelledError());
+    }
 
     if (_connections.length + _pendingCreations.length < _capacity) {
-      return _createConnection();
+      final creation = _createConnection();
+      if (cancellation == null) {
+        return creation;
+      }
+      // Detach: the caller may stop waiting, but the dial stays pool-owned so
+      // other acquisitions can still use the connection (D2 stage 2).
+      final result = Completer<ApnsConnection>();
+      creation.then(
+        (connection) {
+          if (!result.isCompleted) result.complete(connection);
+        },
+        onError: (Object error) {
+          if (!result.isCompleted) result.completeError(error);
+        },
+      );
+      cancellation.onCancel(() {
+        if (!result.isCompleted) result.completeError(RequestCancelledError());
+      });
+      return result.future;
     }
 
     final connection = _pickUsableConnection();
@@ -63,6 +85,14 @@ class ApnsConnectionPool {
     // closing); wait for a slot to free up.
     final waiter = Completer<ApnsConnection>();
     _waiters.add(waiter);
+    if (cancellation != null) {
+      cancellation.onCancel(() {
+        if (!waiter.isCompleted) {
+          _waiters.remove(waiter);
+          waiter.completeError(RequestCancelledError());
+        }
+      });
+    }
     return waiter.future;
   }
 
