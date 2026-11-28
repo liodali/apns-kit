@@ -162,17 +162,27 @@ impl Pool {
     }
 
     pub async fn close(&self) {
-        let mut state = self.state.lock().unwrap();
-        if state.closed {
-            return;
-        }
-        state.closed = true;
-        for conn in state.connections.drain(..) {
-            conn.shutdown();
-        }
-        drop(state);
-        // Wake any queued acquisitions so they observe the closed pool.
+        let conns: Vec<Arc<Connection>> = {
+            let mut state = self.state.lock().unwrap();
+            if state.closed {
+                return;
+            }
+            state.closed = true;
+            state.connections.drain(..).collect()
+        };
+        // Wake queued acquisitions so they observe the closed pool.
         self.available.notify_waiters();
+        // Drain active requests concurrently, forcing termination at each
+        // connection's graceful-shutdown deadline (R4).
+        let mut handles = Vec::new();
+        for c in conns {
+            handles.push(tokio::spawn(async move {
+                c.close_graceful().await;
+            }));
+        }
+        for h in handles {
+            let _ = h.await;
+        }
     }
 }
 
@@ -254,7 +264,7 @@ mod tests {
         .unwrap()
     }
 
-    fn opts_for(server: &MockServer) -> Arc<ConnectionOptions> {
+    fn opts_with(server: &MockServer, close_after_idle: Duration, graceful: Option<Duration>) -> Arc<ConnectionOptions> {
         let addr = server.addr();
         Arc::new(ConnectionOptions {
             host: addr.ip().to_string(),
@@ -263,7 +273,13 @@ mod tests {
             connection_timeout: None,
             token_provider: None,
             socket_factory: None,
+            close_after_idle,
+            graceful_shutdown_timeout: graceful,
         })
+    }
+
+    fn opts_for(server: &MockServer) -> Arc<ConnectionOptions> {
+        opts_with(server, Duration::ZERO, None)
     }
 
     /// R1: with capacity one, concurrent cold-start acquisitions must never have
@@ -361,6 +377,57 @@ mod tests {
         assert!(Arc::ptr_eq(&got, &conn), "active connection reused, not evicted");
         assert_eq!(dialed.load(Ordering::SeqCst), 0, "no replacement dial");
         assert_eq!(pool.counts().0, 1);
+        server.stop();
+    }
+
+    /// R4: graceful close stops admission and waits for an active request to
+    /// drain before terminating.
+    #[tokio::test]
+    async fn graceful_close_drains_active_request() {
+        let server = start_server().await;
+        let opts = opts_with(&server, Duration::ZERO, Some(Duration::from_secs(5)));
+        let conn = Arc::new(Connection::connect(&opts).await.unwrap());
+        conn.begin_fake_request();
+
+        let c = conn.clone();
+        let handle = tokio::spawn(async move { c.close_graceful().await });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!handle.is_finished(), "graceful close must wait for the active request");
+        assert!(!conn.usable(), "admission stopped during drain");
+
+        conn.end_fake_request();
+        tokio::time::timeout(Duration::from_secs(2), handle).await.unwrap().unwrap();
+        assert_eq!(conn.in_flight(), 0);
+        server.stop();
+    }
+
+    /// R4: graceful close forces termination at the deadline when a request
+    /// never completes.
+    #[tokio::test]
+    async fn graceful_close_forces_termination_at_deadline() {
+        let server = start_server().await;
+        let opts = opts_with(&server, Duration::ZERO, Some(Duration::from_millis(200)));
+        let conn = Connection::connect(&opts).await.unwrap();
+        conn.begin_fake_request(); // never completes
+
+        let start = std::time::Instant::now();
+        conn.close_graceful().await;
+        let elapsed = start.elapsed();
+        assert!(elapsed >= Duration::from_millis(200), "waited for the deadline");
+        assert!(elapsed < Duration::from_secs(2), "forced termination at the deadline");
+        assert!(!conn.usable());
+        server.stop();
+    }
+
+    /// R5: an idle connection expires without requiring new traffic.
+    #[tokio::test]
+    async fn idle_connection_expires_without_traffic() {
+        let server = start_server().await;
+        let opts = opts_with(&server, Duration::from_millis(100), None);
+        let conn = Connection::connect(&opts).await.unwrap();
+        assert!(conn.usable());
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert!(!conn.usable(), "idle connection must expire without new traffic (R5)");
         server.stop();
     }
 }

@@ -18,7 +18,13 @@ import (
 type ClientCredentials struct {
 	CertificatePEM []byte
 	PrivateKeyPEM  []byte
-	Passphrase     string
+	// Passphrase is unsupported: encrypted private keys are not accepted.
+	// Decrypt the key first (for example `openssl pkcs12 -in push-cert.p12
+	// -nocerts -nodes -out key.pem`) and leave Passphrase empty. Setting a
+	// non-empty Passphrase returns an error rather than silently ignoring it.
+	//
+	// Deprecated: encrypted keys are not supported; provide a decrypted key.
+	Passphrase string
 }
 
 // ClientOptions configures a client. Provide exactly one of SigningKey or
@@ -136,6 +142,9 @@ func newClient(opts ClientOptions, defaultPort int) (*Client, error) {
 			return nil, err
 		}
 		metrics.ConnectionAdded()
+		// Balance every addition with exactly one removal, including shutdown
+		// and rejected late connections (G4).
+		c.onClose(func() { metrics.ConnectionRemoved() })
 		return c, nil
 	}, capacity, logger)
 
@@ -158,6 +167,9 @@ func buildTLSConfig(opts ClientOptions) (*tls.Config, error) {
 		cfg.RootCAs = pool
 	}
 	if opts.ClientCredentials != nil {
+		if opts.ClientCredentials.Passphrase != "" {
+			return nil, fmt.Errorf("apnskit: encrypted private keys are not supported; decrypt the key first (openssl pkcs12 ... -nodes) and leave Passphrase empty")
+		}
 		cert, err := tls.X509KeyPair(opts.ClientCredentials.CertificatePEM, opts.ClientCredentials.PrivateKeyPEM)
 		if err != nil {
 			return nil, fmt.Errorf("apnskit: could not load client credentials: %w", err)

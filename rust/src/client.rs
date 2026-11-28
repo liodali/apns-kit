@@ -72,6 +72,7 @@ const MAX_RETRIES: usize = 3;
 pub struct Client {
     pool: Arc<Pool>,
     closed: AtomicBool,
+    close_once: tokio::sync::OnceCell<()>,
 }
 
 impl Client {
@@ -113,18 +114,23 @@ impl Client {
             connection_timeout: opts.connection_timeout,
             token_provider,
             socket_factory: opts.socket_factory.clone(),
+            close_after_idle,
+            graceful_shutdown_timeout: opts.graceful_shutdown_timeout,
         });
 
         let pool = Arc::new(Pool::new(conn_opts, capacity, close_after_idle));
-        Ok(Client { pool, closed: AtomicBool::new(false) })
+        Ok(Client { pool, closed: AtomicBool::new(false), close_once: tokio::sync::OnceCell::new() })
     }
 
-    /// Gracefully shuts down the client, closing all connections.
+    /// Gracefully shuts down the client, closing all connections. Concurrent
+    /// callers await the same shutdown completion (R4).
     pub async fn close(&self) {
-        if self.closed.swap(true, Ordering::SeqCst) {
-            return;
-        }
-        self.pool.close().await;
+        self.close_once
+            .get_or_init(|| async {
+                self.closed.store(true, Ordering::SeqCst);
+                self.pool.close().await;
+            })
+            .await;
     }
 
     /// Whether `close` has been called.

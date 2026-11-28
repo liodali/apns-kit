@@ -23,6 +23,8 @@ pub(crate) struct ConnectionOptions {
     pub connection_timeout: Option<Duration>,
     pub token_provider: Option<Arc<TokenProvider>>,
     pub socket_factory: Option<crate::client::SocketFactory>,
+    pub close_after_idle: Duration,
+    pub graceful_shutdown_timeout: Option<Duration>,
 }
 
 struct ConnState {
@@ -30,6 +32,8 @@ struct ConnState {
     closed: AtomicBool,
     closing: AtomicBool,
     last_used: Mutex<Instant>,
+    /// Signalled when the in-flight count drops to zero (graceful drain, R4).
+    drained: tokio::sync::Notify,
 }
 
 /// A single HTTP/2 connection. Notifications are multiplexed over it.
@@ -38,7 +42,9 @@ pub(crate) struct Connection {
     state: Arc<ConnState>,
     token_provider: Option<Arc<TokenProvider>>,
     host: String,
-    driver: tokio::task::JoinHandle<()>,
+    driver: Arc<tokio::task::JoinHandle<()>>,
+    graceful_shutdown_timeout: Option<Duration>,
+    idle_task: Option<tokio::task::JoinHandle<()>>,
 }
 
 /// Releases an in-flight reservation on every exit path — success, error, and
@@ -47,8 +53,11 @@ struct InFlightGuard<'a>(&'a ConnState);
 
 impl Drop for InFlightGuard<'_> {
     fn drop(&mut self) {
-        self.0.in_flight.fetch_sub(1, Ordering::SeqCst);
+        let prev = self.0.in_flight.fetch_sub(1, Ordering::SeqCst);
         *self.0.last_used.lock().unwrap() = Instant::now();
+        if prev == 1 {
+            self.0.drained.notify_waiters();
+        }
     }
 }
 
@@ -72,13 +81,38 @@ impl Connection {
                 closed: AtomicBool::new(false),
                 closing: AtomicBool::new(false),
                 last_used: Mutex::new(Instant::now()),
+                drained: tokio::sync::Notify::new(),
             });
             let driver_state = state.clone();
-            let driver = tokio::spawn(async move {
+            let driver = Arc::new(tokio::spawn(async move {
                 let _ = connection.await;
                 driver_state.closed.store(true, Ordering::SeqCst);
-            });
-            Ok(Connection { send_request, state, token_provider: opts.token_provider.clone(), host: opts.host.clone(), driver })
+            }));
+            // R5: expire idle connections without requiring new traffic. The
+            // task never aborts a connection with active streams (R3).
+            let idle_task = if !opts.close_after_idle.is_zero() {
+                let st = state.clone();
+                let drv = driver.clone();
+                let idle = opts.close_after_idle;
+                Some(tokio::spawn(async move {
+                    loop {
+                        tokio::time::sleep(idle).await;
+                        if st.closed.load(Ordering::SeqCst) || st.closing.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        let elapsed = st.last_used.lock().unwrap().elapsed();
+                        if st.in_flight.load(Ordering::SeqCst) == 0 && elapsed >= idle {
+                            st.closing.store(true, Ordering::SeqCst);
+                            drv.abort();
+                            st.closed.store(true, Ordering::SeqCst);
+                            return;
+                        }
+                    }
+                }))
+            } else {
+                None
+            };
+            Ok(Connection { send_request, state, token_provider: opts.token_provider.clone(), host: opts.host.clone(), driver, graceful_shutdown_timeout: opts.graceful_shutdown_timeout, idle_task })
         };
 
         match opts.connection_timeout {
@@ -114,7 +148,32 @@ impl Connection {
     /// Marks the connection closing and stops its driver.
     pub fn shutdown(&self) {
         self.state.closing.store(true, Ordering::SeqCst);
+        if let Some(task) = &self.idle_task {
+            task.abort();
+        }
         self.driver.abort();
+    }
+
+    /// Gracefully close (R4): stop admission, drain active requests up to the
+    /// configured graceful-shutdown timeout, then stop the driver. With no
+    /// timeout configured this terminates immediately.
+    pub async fn close_graceful(&self) {
+        self.state.closing.store(true, Ordering::SeqCst);
+        if let Some(task) = &self.idle_task {
+            task.abort();
+        }
+        if let Some(timeout) = self.graceful_shutdown_timeout {
+            if self.state.in_flight.load(Ordering::SeqCst) > 0 {
+                let notified = self.state.drained.notified();
+                tokio::pin!(notified);
+                notified.as_mut().enable();
+                if self.state.in_flight.load(Ordering::SeqCst) > 0 {
+                    let _ = tokio::time::timeout(timeout, notified).await;
+                }
+            }
+        }
+        self.driver.abort();
+        self.state.closed.store(true, Ordering::SeqCst);
     }
 
     /// Test helper: simulate a long-running stream on a connection that has been
@@ -123,6 +182,22 @@ impl Connection {
     pub(crate) fn simulate_active_idle(&self) {
         self.state.in_flight.store(1, Ordering::SeqCst);
         *self.state.last_used.lock().unwrap() = Instant::now() - Duration::from_secs(3600);
+    }
+
+    /// Test helper: account for a fake in-flight request (graceful-drain tests).
+    #[cfg(test)]
+    pub(crate) fn begin_fake_request(&self) {
+        self.state.in_flight.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// Test helper: complete a fake in-flight request, signalling drain.
+    #[cfg(test)]
+    pub(crate) fn end_fake_request(&self) {
+        let prev = self.state.in_flight.fetch_sub(1, Ordering::SeqCst);
+        *self.state.last_used.lock().unwrap() = Instant::now();
+        if prev == 1 {
+            self.state.drained.notify_waiters();
+        }
     }
 
     pub async fn request(
