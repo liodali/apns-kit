@@ -32,11 +32,12 @@ package-lock.json
 .env.*
 !.env.example
 
-# ---- Markdown: only README and CHANGELOG files are tracked ----
-# Internal notes, specs and review docs (*.md) stay local.
+# ---- Markdown: README, CHANGELOG and spec/ are tracked ----
+# Other internal notes and review docs (*.md) stay local.
 *.md
 !README.md
 !CHANGELOG.md
+!spec/*.md
 examples
 .plan
 .claude
