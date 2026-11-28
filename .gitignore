@@ -7,6 +7,11 @@ dart/build/
 dart/.packages
 go/bin/
 
+# ---- Lock files (libraries/packages don't commit lockfiles) ----
+*.lock
+*.lockb
+package-lock.json
+
 # ---- OS / editor ----
 .DS_Store
 *.log
