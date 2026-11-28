@@ -38,7 +38,11 @@ type ClientOptions struct {
 
 	ClientCredentials *ClientCredentials
 
-	// TrustedServerCertificates are extra PEM roots to trust (pinning / mock servers).
+	// TrustedServerCertificates are PEM CA roots used to verify the server. When
+	// set, they REPLACE the system trust store (only these roots are trusted);
+	// when empty, the system roots are used. This is trust-store configuration,
+	// not certificate/public-key pinning: adding a CA trusts any certificate it
+	// signs. For true pinning, use TLSConfig with a custom verification callback.
 	TrustedServerCertificates [][]byte
 	// TLSConfig, when set, builds the tls.Config for each new connection
 	// (e.g. to rotate certificates). It takes precedence over the credential fields.

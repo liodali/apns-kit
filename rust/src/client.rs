@@ -52,7 +52,11 @@ pub struct ClientOptions {
     pub signing_key: Option<SigningKey>,
     pub token_expiration: Option<Duration>,
     pub client_credentials: Option<ClientCredentials>,
-    /// Extra PEM roots to trust (pinning / mock servers). Empty uses system roots.
+    /// PEM CA roots used to verify the server. When set, they REPLACE the default
+    /// roots (only these are trusted); when empty, the bundled `webpki-roots` are
+    /// used — not the operating system's live trust store. This is trust-store
+    /// configuration, not certificate/public-key pinning: adding a CA trusts any
+    /// certificate it signs. For pinning, supply a custom `tls_config`.
     pub trusted_server_certificates: Vec<Vec<u8>>,
     /// Builds the TLS config per connection (e.g. to rotate certificates).
     pub tls_config: Option<Arc<dyn Fn() -> Arc<ClientConfig> + Send + Sync>>,

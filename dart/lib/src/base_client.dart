@@ -58,9 +58,11 @@ class ApnsHttp2ClientOptions {
   /// this or [signingKey], never both.
   final ApnsClientCredentials? clientCredentials;
 
-  /// Certificates to trust for the server, in PEM format, in addition to the
-  /// system roots. Useful for certificate pinning or for connecting to a mock
-  /// server.
+  /// PEM CA roots used to verify the server, ADDED to the system trust roots
+  /// (additive, unlike the Go/Rust ports which replace defaults). This is
+  /// trust-store configuration, not certificate/public-key pinning: adding a CA
+  /// trusts any certificate it signs. For true pinning, use [onBadCertificate]
+  /// or a custom [securityContextProvider].
   final List<String>? trustedServerCertificates;
 
   /// Builds the [SecurityContext] for each new connection, e.g. to pick up
