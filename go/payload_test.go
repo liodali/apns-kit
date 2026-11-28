@@ -133,3 +133,22 @@ func TestMDMPayload(t *testing.T) {
 		t.Fatalf("bad MDM payload: %v", m)
 	}
 }
+
+// M6: serialization failures must be surfaced, not silently turned into an empty
+// payload (which APNs would later reject as PayloadEmpty).
+func TestPayloadBuildCheckedSurfacesMarshalError(t *testing.T) {
+	b := NewPayloadBuilder().SetAlertBody("hi")
+	if _, err := b.AddCustomProperty("bad", make(chan int)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.BuildChecked(); err == nil {
+		t.Fatal("expected BuildChecked to surface the marshal error")
+	}
+	if got := b.Build(); got != "" {
+		t.Fatalf("Build should return empty on marshal failure, got %q", got)
+	}
+	s, err := NewPayloadBuilder().SetAlertBody("hi").BuildChecked()
+	if err != nil || s == "" {
+		t.Fatalf("valid payload failed: %q %v", s, err)
+	}
+}

@@ -279,6 +279,9 @@ func (b *LiveActivityPayloadBuilder) Build() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	data, _ := json.Marshal(m)
+	data, err := json.Marshal(m)
+	if err != nil {
+		return "", fmt.Errorf("apnskit: marshal live activity payload: %w", err)
+	}
 	return string(data), nil
 }

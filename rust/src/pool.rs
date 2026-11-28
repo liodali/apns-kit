@@ -1,18 +1,33 @@
 //! A bounded pool of connections with exponential backoff.
 
-use std::sync::Arc;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tokio::sync::Mutex;
+use tokio::sync::Notify;
 
 use crate::connection::{Connection, ConnectionOptions};
 use crate::error::{Error, Result};
 
+/// Opens a connection. Injected so tests can gate, delay, or fail dials.
+pub(crate) type ConnectFn =
+    Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Result<Connection>> + Send>> + Send + Sync>;
+
 const MIN_CONNECT_DELAY: Duration = Duration::from_secs(1);
 const MAX_CONNECT_DELAY: Duration = Duration::from_secs(60);
 
+/// What an acquisition should do after inspecting pool state under the lock.
+enum Action {
+    Dial(Duration),
+    Reuse(Arc<Connection>),
+    Wait,
+}
+
 struct PoolState {
     connections: Vec<Arc<Connection>>,
+    /// Slots reserved by in-progress dials. Counted toward capacity so concurrent
+    /// cold-start acquisitions cannot exceed the connection limit (R1).
     pending: usize,
     delay: Duration,
     closed: bool,
@@ -22,85 +37,132 @@ struct PoolState {
 /// connections; once full, they spread over open connections (each multiplexes
 /// many notifications). Failed attempts back off from 1s to 60s.
 pub(crate) struct Pool {
+    // A synchronous mutex: the lock is never held across an await, and RAII
+    // guards must be able to release reservations from `Drop` (R2).
     state: Mutex<PoolState>,
-    opts: Arc<ConnectionOptions>,
+    /// Woken whenever a connection becomes available or a reservation is released.
+    available: Notify,
+    connect: ConnectFn,
     capacity: usize,
     close_after_idle: Duration,
 }
 
+/// Releases a pending dial reservation on every exit path — success, error, and
+/// cancellation (dropping the acquire future) — and wakes queued waiters (R2).
+struct Reservation<'a>(&'a Pool);
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        {
+            let mut state = self.0.state.lock().unwrap();
+            state.pending = state.pending.saturating_sub(1);
+        }
+        self.0.available.notify_waiters();
+    }
+}
+
 impl Pool {
     pub fn new(opts: Arc<ConnectionOptions>, capacity: usize, close_after_idle: Duration) -> Pool {
+        let connect: ConnectFn = Arc::new(move || {
+            let opts = opts.clone();
+            Box::pin(async move { Connection::connect(&opts).await })
+        });
         Pool {
             state: Mutex::new(PoolState { connections: Vec::new(), pending: 0, delay: Duration::ZERO, closed: false }),
-            opts,
+            available: Notify::new(),
+            connect,
             capacity,
             close_after_idle,
         }
     }
 
     pub async fn acquire(&self) -> Result<Arc<Connection>> {
-        let delay;
-        {
-            let mut state = self.state.lock().await;
-            if state.closed {
-                return Err(Error::PoolClosed);
-            }
-            // Evict dead and idle connections.
-            let idle = self.close_after_idle;
-            state.connections.retain(|c| {
-                if !c.usable() {
-                    return false;
+        loop {
+            let notified = self.available.notified();
+            tokio::pin!(notified);
+            // The lock is scoped to this block so the (non-Send) guard is dropped
+            // before any await point.
+            let action = {
+                let mut state = self.state.lock().unwrap();
+                if state.closed {
+                    return Err(Error::PoolClosed);
                 }
-                if !idle.is_zero() && c.idle_for() > idle {
-                    c.shutdown();
-                    return false;
-                }
-                true
-            });
+                // Evict dead connections, and idle ones only when they have no
+                // active streams so a long-running request is never aborted as
+                // "idle" (R3).
+                let idle = self.close_after_idle;
+                state.connections.retain(|c| {
+                    if !c.usable() {
+                        return false;
+                    }
+                    if !idle.is_zero() && c.in_flight() == 0 && c.idle_for() > idle {
+                        c.shutdown();
+                        return false;
+                    }
+                    true
+                });
 
-            if let Some(c) = pick(&state.connections) {
-                if state.connections.len() + state.pending >= self.capacity {
-                    return Ok(c);
+                // Hard capacity: established connections plus pending reservations
+                // count toward one limit (R1).
+                if state.connections.len() + state.pending < self.capacity {
+                    state.pending += 1;
+                    Action::Dial(state.delay)
+                } else if let Some(c) = pick(&state.connections) {
+                    // At capacity: reuse the least busy usable connection.
+                    c.touch();
+                    Action::Reuse(c)
+                } else {
+                    // At capacity with every slot reserved by a pending dial:
+                    // register for a wakeup before releasing the lock.
+                    notified.as_mut().enable();
+                    Action::Wait
                 }
-            }
-            if state.connections.len() + state.pending < self.capacity || state.connections.is_empty() {
-                state.pending += 1;
-                delay = state.delay;
-            } else {
-                // At capacity with usable connections: reuse the least busy.
-                return Ok(pick(&state.connections).unwrap());
+            };
+            match action {
+                Action::Dial(delay) => return self.dial(delay).await,
+                Action::Reuse(c) => return Ok(c),
+                Action::Wait => notified.await,
             }
         }
+    }
 
+    /// Open a connection while holding a pending reservation. The reservation is
+    /// released by the guard on success, error, or cancellation.
+    async fn dial(&self, delay: Duration) -> Result<Arc<Connection>> {
+        let _reservation = Reservation(self);
         if !delay.is_zero() {
             tokio::time::sleep(delay).await;
         }
-        let result = Connection::connect(&self.opts).await;
+        let result = (self.connect)().await;
 
-        let mut state = self.state.lock().await;
-        state.pending -= 1;
+        let mut state = self.state.lock().unwrap();
         match result {
             Ok(conn) => {
                 state.delay = Duration::ZERO;
                 if state.closed {
+                    drop(state);
                     conn.shutdown();
                     return Err(Error::PoolClosed);
                 }
                 let conn = Arc::new(conn);
                 state.connections.push(conn.clone());
+                drop(state);
                 Ok(conn)
             }
             Err(e) => {
                 if !state.closed {
                     state.delay = next_delay(delay);
                 }
+                drop(state);
                 Err(e)
             }
         }
+        // `_reservation` drops here (and on cancellation), releasing the slot
+        // and waking waiters.
     }
 
     pub async fn close(&self) {
-        let mut state = self.state.lock().await;
+        let mut state = self.state.lock().unwrap();
         if state.closed {
             return;
         }
@@ -108,6 +170,9 @@ impl Pool {
         for conn in state.connections.drain(..) {
             conn.shutdown();
         }
+        drop(state);
+        // Wake any queued acquisitions so they observe the closed pool.
+        self.available.notify_waiters();
     }
 }
 
@@ -127,5 +192,175 @@ fn next_delay(delay: Duration) -> Duration {
         MAX_CONNECT_DELAY
     } else {
         doubled
+    }
+}
+
+#[cfg(test)]
+impl Pool {
+    fn with_connect(connect: ConnectFn, capacity: usize, close_after_idle: Duration) -> Pool {
+        Pool {
+            state: Mutex::new(PoolState { connections: Vec::new(), pending: 0, delay: Duration::ZERO, closed: false }),
+            available: Notify::new(),
+            connect,
+            capacity,
+            close_after_idle,
+        }
+    }
+
+    fn counts(&self) -> (usize, usize) {
+        let s = self.state.lock().unwrap();
+        (s.connections.len(), s.pending)
+    }
+
+    fn seed(&self, conn: Arc<Connection>) {
+        self.state.lock().unwrap().connections.push(conn);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mock_server::{MockServer, MockServerOptions};
+    use std::collections::HashMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn tls_config() -> Arc<rustls::ClientConfig> {
+        let ca = std::fs::read("tests/certs/ca.pem").unwrap();
+        let mut roots = rustls::RootCertStore::empty();
+        let mut cursor = std::io::Cursor::new(&ca);
+        for cert in rustls_pemfile::certs(&mut cursor) {
+            roots.add(cert.unwrap()).unwrap();
+        }
+        let mut config = rustls::ClientConfig::builder()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        config.alpn_protocols = vec![b"h2".to_vec()];
+        Arc::new(config)
+    }
+
+    async fn start_server() -> MockServer {
+        MockServer::start(MockServerOptions {
+            server_certificate_pem: std::fs::read("tests/certs/server.pem").unwrap(),
+            server_private_key_pem: std::fs::read("tests/certs/server.key").unwrap(),
+            request_client_certificate: false,
+            client_ca_pem: vec![],
+            tls_topic: None,
+            device_tokens_by_topic: HashMap::new(),
+            expiration_timestamps_by_device_token: HashMap::new(),
+            verification_keys: vec![],
+            broadcast_channels: vec![],
+        })
+        .await
+        .unwrap()
+    }
+
+    fn opts_for(server: &MockServer) -> Arc<ConnectionOptions> {
+        let addr = server.addr();
+        Arc::new(ConnectionOptions {
+            host: addr.ip().to_string(),
+            port: addr.port(),
+            tls_config: Arc::new(tls_config),
+            connection_timeout: None,
+            token_provider: None,
+            socket_factory: None,
+        })
+    }
+
+    /// R1: with capacity one, concurrent cold-start acquisitions must never have
+    /// more than one dial pending nor establish more than one connection.
+    #[tokio::test]
+    async fn hard_capacity_limits_concurrent_dials() {
+        let server = start_server().await;
+        let opts = opts_for(&server);
+        let concurrent = Arc::new(AtomicUsize::new(0));
+        let max = Arc::new(AtomicUsize::new(0));
+        let (c, m) = (concurrent.clone(), max.clone());
+        let connect: ConnectFn = Arc::new(move || {
+            let (opts, c, m) = (opts.clone(), c.clone(), m.clone());
+            Box::pin(async move {
+                let now = c.fetch_add(1, Ordering::SeqCst) + 1;
+                m.fetch_max(now, Ordering::SeqCst);
+                // Hold the dial open so overlap would be observable.
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                let r = Connection::connect(&opts).await;
+                c.fetch_sub(1, Ordering::SeqCst);
+                r
+            })
+        });
+        let pool = Arc::new(Pool::with_connect(connect, 1, Duration::ZERO));
+        let mut handles = Vec::new();
+        for _ in 0..12 {
+            let p = pool.clone();
+            handles.push(tokio::spawn(async move { p.acquire().await }));
+        }
+        for h in handles {
+            h.await.unwrap().unwrap();
+        }
+        assert_eq!(max.load(Ordering::SeqCst), 1, "at most one dial pending at a time");
+        let (conns, pending) = pool.counts();
+        assert_eq!(conns, 1, "at most one connection established");
+        assert_eq!(pending, 0);
+        server.stop();
+    }
+
+    /// R2: dropping an acquisition mid-dial releases its reservation so capacity
+    /// recovers and later acquisitions still progress.
+    #[tokio::test]
+    async fn cancelled_dial_releases_reservation() {
+        // A dial that never completes on its own; no server needed.
+        let connect: ConnectFn = Arc::new(|| {
+            Box::pin(async {
+                tokio::time::sleep(Duration::from_secs(3600)).await;
+                Err(Error::ConnectionTimeout(0))
+            })
+        });
+        let pool = Arc::new(Pool::with_connect(connect, 1, Duration::ZERO));
+
+        let p = pool.clone();
+        let handle = tokio::spawn(async move { p.acquire().await });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(pool.counts().1, 1, "reservation taken");
+
+        handle.abort();
+        let _ = handle.await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(pool.counts().1, 0, "reservation released on cancellation");
+
+        // Capacity recovered: a new acquisition can reserve the freed slot.
+        let p = pool.clone();
+        let h2 = tokio::spawn(async move { p.acquire().await });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(pool.counts().1, 1, "new acquisition reserves the freed slot");
+        h2.abort();
+        let _ = h2.await;
+    }
+
+    /// R3: a connection with an active stream is never evicted as idle, even when
+    /// it has been idle past the threshold.
+    #[tokio::test]
+    async fn active_stream_survives_idle_eviction() {
+        let server = start_server().await;
+        let opts = opts_for(&server);
+        let conn = Arc::new(Connection::connect(&opts).await.unwrap());
+        conn.simulate_active_idle();
+
+        let dialed = Arc::new(AtomicUsize::new(0));
+        let d = dialed.clone();
+        let connect: ConnectFn = Arc::new(move || {
+            let (opts, d) = (opts.clone(), d.clone());
+            Box::pin(async move {
+                d.fetch_add(1, Ordering::SeqCst);
+                Connection::connect(&opts).await
+            })
+        });
+        // Tiny idle threshold: the connection is "idle" but has an active stream.
+        let pool = Pool::with_connect(connect, 1, Duration::from_millis(1));
+        pool.seed(conn.clone());
+
+        let got = pool.acquire().await.unwrap();
+        assert!(Arc::ptr_eq(&got, &conn), "active connection reused, not evicted");
+        assert_eq!(dialed.load(Ordering::SeqCst), 0, "no replacement dial");
+        assert_eq!(pool.counts().0, 1);
+        server.stop();
     }
 }

@@ -41,6 +41,17 @@ pub(crate) struct Connection {
     driver: tokio::task::JoinHandle<()>,
 }
 
+/// Releases an in-flight reservation on every exit path — success, error, and
+/// cancellation (dropping the request future) — so accounting cannot leak (R2).
+struct InFlightGuard<'a>(&'a ConnState);
+
+impl Drop for InFlightGuard<'_> {
+    fn drop(&mut self) {
+        self.0.in_flight.fetch_sub(1, Ordering::SeqCst);
+        *self.0.last_used.lock().unwrap() = Instant::now();
+    }
+}
+
 impl Connection {
     pub async fn connect(opts: &ConnectionOptions) -> Result<Connection> {
         let fut = async {
@@ -91,6 +102,11 @@ impl Connection {
         self.state.last_used.lock().unwrap().elapsed()
     }
 
+    /// Reset the idle clock (called when the pool hands this connection out).
+    pub fn touch(&self) {
+        *self.state.last_used.lock().unwrap() = Instant::now();
+    }
+
     pub fn mark_closing(&self) {
         self.state.closing.store(true, Ordering::SeqCst);
     }
@@ -99,6 +115,14 @@ impl Connection {
     pub fn shutdown(&self) {
         self.state.closing.store(true, Ordering::SeqCst);
         self.driver.abort();
+    }
+
+    /// Test helper: simulate a long-running stream on a connection that has been
+    /// idle past the eviction threshold (for R3 eviction tests).
+    #[cfg(test)]
+    pub(crate) fn simulate_active_idle(&self) {
+        self.state.in_flight.store(1, Ordering::SeqCst);
+        *self.state.last_used.lock().unwrap() = Instant::now() - Duration::from_secs(3600);
     }
 
     pub async fn request(
@@ -131,11 +155,9 @@ impl Connection {
 
         self.state.in_flight.fetch_add(1, Ordering::SeqCst);
         *self.state.last_used.lock().unwrap() = Instant::now();
+        let _in_flight = InFlightGuard(&self.state);
 
         let result = self.do_request(request, body, end_stream).await;
-
-        self.state.in_flight.fetch_sub(1, Ordering::SeqCst);
-        *self.state.last_used.lock().unwrap() = Instant::now();
 
         // Connection-level failures (GOAWAY, I/O death, refused capacity) make
         // this connection unusable; evict it so retries open a fresh one.

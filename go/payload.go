@@ -329,10 +329,23 @@ func (b *PayloadBuilder) BuildMap() map[string]any {
 	return payload
 }
 
-// Build builds the payload as a JSON string.
+// Build builds the payload as a JSON string. If serialization fails (for example
+// because a custom property holds an unsupported value), it returns an empty
+// string; use BuildChecked to surface such errors instead of sending an empty
+// payload that APNs would reject as PayloadEmpty.
 func (b *PayloadBuilder) Build() string {
-	data, _ := json.Marshal(b.BuildMap())
-	return string(data)
+	s, _ := b.BuildChecked()
+	return s
+}
+
+// BuildChecked builds the payload as a JSON string, returning any serialization
+// error (unsupported custom property values, cyclic data, non-finite floats).
+func (b *PayloadBuilder) BuildChecked() (string, error) {
+	data, err := json.Marshal(b.BuildMap())
+	if err != nil {
+		return "", fmt.Errorf("apnskit: marshal payload: %w", err)
+	}
+	return string(data), nil
 }
 
 // BuildMDMPayload builds an MDM payload with the given push magic value.

@@ -16,6 +16,14 @@ type acquireResult struct {
 	err error
 }
 
+// waiter is a queued acquisition. It carries the caller's context so replacement
+// setup is bounded by that caller's cancellation rather than running orphaned on
+// context.Background() (G2).
+type waiter struct {
+	ch  chan acquireResult
+	ctx context.Context
+}
+
 // pool is a bounded pool of connections. While below capacity, every acquisition
 // opens a new connection; once full, acquisitions spread over open connections.
 // Failed connection attempts back off exponentially from 1s to 60s.
@@ -27,7 +35,7 @@ type pool struct {
 	mu          sync.Mutex
 	connections []*connection
 	pending     int
-	waiters     []chan acquireResult
+	waiters     []waiter
 	delay       time.Duration
 	closed      bool
 }
@@ -52,7 +60,7 @@ func (p *pool) acquire(ctx context.Context) (*connection, error) {
 		return c, nil
 	}
 	ch := make(chan acquireResult, 1)
-	p.waiters = append(p.waiters, ch)
+	p.waiters = append(p.waiters, waiter{ch: ch, ctx: ctx})
 	p.mu.Unlock()
 
 	select {
@@ -61,7 +69,7 @@ func (p *pool) acquire(ctx context.Context) (*connection, error) {
 	case <-ctx.Done():
 		p.mu.Lock()
 		for i, w := range p.waiters {
-			if w == ch {
+			if w.ch == ch {
 				p.waiters = append(p.waiters[:i], p.waiters[i+1:]...)
 				break
 			}
@@ -84,6 +92,8 @@ func (p *pool) create(ctx context.Context) (*connection, error) {
 			p.mu.Lock()
 			p.pending--
 			p.mu.Unlock()
+			// A slot freed; wake a queued acquisition (G1).
+			p.serveNextWaiter()
 			return nil, ctx.Err()
 		}
 	}
@@ -157,7 +167,7 @@ func (p *pool) serveWaiters() {
 		}
 		w := p.waiters[0]
 		p.waiters = p.waiters[1:]
-		w <- acquireResult{c: c}
+		w.ch <- acquireResult{c: c}
 	}
 }
 
@@ -170,8 +180,10 @@ func (p *pool) serveNextWaiter() {
 	w := p.waiters[0]
 	p.waiters = p.waiters[1:]
 	p.mu.Unlock()
-	c, err := p.acquire(context.Background())
-	w <- acquireResult{c: c, err: err}
+	// Use the waiter's own context so replacement setup stops if that caller
+	// cancels, instead of continuing on context.Background() (G2).
+	c, err := p.acquire(w.ctx)
+	w.ch <- acquireResult{c: c, err: err}
 }
 
 func (p *pool) close() {
@@ -193,6 +205,6 @@ func (p *pool) close() {
 	}
 	wg.Wait()
 	for _, w := range waiters {
-		w <- acquireResult{err: ErrPoolClosed}
+		w.ch <- acquireResult{err: ErrPoolClosed}
 	}
 }
