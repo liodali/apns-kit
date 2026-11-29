@@ -245,14 +245,13 @@ abstract class ApnsHttp2Client {
   /// once the client is closed.
   Future<ApnsRawResponse> request(Map<String, String> headers, List<int>? body,
       {void Function()? onWritten, ApnsCancellation? cancellation}) async {
-    if (_closed) {
-      throw ClientClosedError();
-    }
-    if (cancellation != null && cancellation.isCancelled) {
-      throw RequestCancelledError();
-    }
-
     try {
+      if (_closed) {
+        throw ClientClosedError();
+      }
+      if (cancellation != null && cancellation.isCancelled) {
+        throw RequestCancelledError();
+      }
       for (var attempt = 0;; attempt++) {
         final connection = await _pool.acquire(cancellation: cancellation);
 
@@ -281,6 +280,10 @@ abstract class ApnsHttp2Client {
       final closedUnderneath =
           error is ConnectionNotUsableError || error is PoolClosedError;
       throw _closed && closedUnderneath ? ClientClosedError() : error;
+    } finally {
+      // Own the request deadline at the outer layer: release it once after
+      // acquisition and all attempts, never between retries (F6).
+      cancellation?.releaseTimer();
     }
   }
 }

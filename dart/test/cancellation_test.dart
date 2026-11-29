@@ -156,4 +156,25 @@ void main() {
     expect(cancel.isCancelled, isTrue);
     await pool.close();
   });
+
+  // F6: a setup/acquisition failure releases the request-owned deadline timer at
+  // the outer request layer, so it cannot fire after the request has finished.
+  test('setup failure releases the request deadline', () async {
+    await startServer(); // initialize the shared server for tearDown
+    final client = ApnsClient(ApnsHttp2ClientOptions(
+      host: '127.0.0.1',
+      port: 1, // nothing listening -> setup fails
+      signingKey: signingKey,
+      connectionTimeout: const Duration(milliseconds: 100),
+    ));
+    final cancel = ApnsCancellation.after(const Duration(milliseconds: 150));
+    await expectLater(
+      client.sendNotification(notification(), cancellation: cancel),
+      throwsA(isA<Exception>()),
+    );
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    expect(cancel.isCancelled, isFalse,
+        reason: 'the deadline timer must be released on setup failure (F6)');
+    await client.close();
+  });
 }

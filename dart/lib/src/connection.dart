@@ -259,10 +259,10 @@ class ApnsConnection {
     void Function()? unregisterCancel;
     void settle(void Function() complete) {
       if (completer.isCompleted) return;
-      // Release the cancellation registration and any request-owned deadline so
-      // a completed request is not retained until a distant timer (F6).
+      // Unregister this attempt's cancellation callback. The request-owned
+      // deadline timer is released by the outer request layer, not here, so it
+      // survives acquisition failure and retries (F6).
       unregisterCancel?.call();
-      cancellation?.releaseTimer();
       _inFlightCount--;
       _armIdleTimer();
       complete();

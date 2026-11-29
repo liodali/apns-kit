@@ -116,16 +116,14 @@ impl Pool {
                 let idle = self.close_after_idle;
                 let metrics = self.metrics.clone();
                 state.connections.retain(|c| {
-                    if !c.usable() {
+                    // The idle check and closing transition are atomic with
+                    // request admission inside the connection (F3).
+                    if c.evict_if_idle(idle) {
                         metrics.connection_removed();
-                        return false;
+                        false
+                    } else {
+                        true
                     }
-                    if !idle.is_zero() && c.in_flight() == 0 && c.idle_for() > idle {
-                        c.shutdown();
-                        metrics.connection_removed();
-                        return false;
-                    }
-                    true
                 });
 
                 // Hard capacity: established connections plus pending reservations
@@ -599,6 +597,35 @@ mod tests {
         let opts = opts_for(&server);
         let conn = Connection::connect(&opts).await.unwrap();
         conn.shutdown();
+        let err = conn.request(std::collections::HashMap::new(), None).await.err().expect("expected error");
+        assert!(matches!(err, Error::ConnectionNotUsable));
+        server.stop();
+    }
+
+    /// F3: acquisition-time eviction preserves a connection with an admitted
+    /// request even when it is past the idle threshold.
+    #[tokio::test]
+    async fn pool_eviction_preserves_admitted_request() {
+        let server = start_server().await;
+        let opts = opts_for(&server);
+        let conn = Connection::connect(&opts).await.unwrap();
+        conn.begin_fake_request(); // admitted reservation
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        assert!(!conn.evict_if_idle(Duration::from_millis(1)), "admitted request preserved");
+        assert!(conn.usable());
+        conn.end_fake_request();
+        server.stop();
+    }
+
+    /// F3: when eviction wins, a subsequent admission is rejected before
+    /// submission.
+    #[tokio::test]
+    async fn pool_eviction_then_admission_rejects() {
+        let server = start_server().await;
+        let opts = opts_for(&server);
+        let conn = Connection::connect(&opts).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        assert!(conn.evict_if_idle(Duration::from_millis(1)), "idle connection evicted");
         let err = conn.request(std::collections::HashMap::new(), None).await.err().expect("expected error");
         assert!(matches!(err, Error::ConnectionNotUsable));
         server.stop();

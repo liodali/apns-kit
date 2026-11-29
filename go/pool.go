@@ -218,11 +218,13 @@ func (p *pool) serveNextWaiter() {
 	}
 	w := p.waiters[0]
 	p.waiters = p.waiters[1:]
+	// Track the replacement under the lock (only while open) so Add cannot race
+	// close's Wait (F5).
+	p.replacements.Add(1)
 	p.mu.Unlock()
 	// Replacement work is pool-owned and tracked, so the completed caller returns
 	// promptly instead of blocking on another caller's acquisition (F5). It runs
 	// under the waiter's context (G2) and stops on pool shutdown.
-	p.replacements.Add(1)
 	go func() {
 		defer p.replacements.Done()
 		ctx, cancel := context.WithCancel(w.ctx)

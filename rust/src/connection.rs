@@ -145,10 +145,6 @@ impl Connection {
         self.state.in_flight.load(Ordering::SeqCst)
     }
 
-    pub fn idle_for(&self) -> Duration {
-        self.state.last_used.lock().unwrap().elapsed()
-    }
-
     /// Reset the idle clock (called when the pool hands this connection out).
     pub fn touch(&self) {
         *self.state.last_used.lock().unwrap() = Instant::now();
@@ -168,6 +164,30 @@ impl Connection {
             task.abort();
         }
         self.driver.abort();
+    }
+
+    /// Atomically evict this connection if it is dead, or idle with no active
+    /// streams. The idle/zero-in-flight check and the closing transition share
+    /// the admission lock with request admission, so a request admitted
+    /// concurrently is never aborted as idle (F3). Returns true if the
+    /// connection should be removed from the pool.
+    pub fn evict_if_idle(&self, idle: Duration) -> bool {
+        let _admit = self.state.admission.lock().unwrap();
+        if !self.usable() {
+            return true;
+        }
+        if !idle.is_zero()
+            && self.state.in_flight.load(Ordering::SeqCst) == 0
+            && self.state.last_used.lock().unwrap().elapsed() > idle
+        {
+            self.state.closing.store(true, Ordering::SeqCst);
+            if let Some(task) = &self.idle_task {
+                task.abort();
+            }
+            self.driver.abort();
+            return true;
+        }
+        false
     }
 
     /// Gracefully close (R4): stop admission, drain active requests up to the
