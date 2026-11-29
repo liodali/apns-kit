@@ -35,7 +35,7 @@ void main() {
   group('admission bounds (X1)', () {
     ApnsConnectionPool boundedPool({int maxQueued = 0, Duration acquireTimeout = Duration.zero}) =>
         ApnsConnectionPool(
-          () => Completer<ApnsConnection>().future,
+          (abort) => Completer<ApnsConnection>().future,
           1,
           const NoopMetricsListener(),
           const NoopLogger(),
@@ -56,10 +56,9 @@ void main() {
       await closed;
     });
 
-    test('an acquisition past its deadline throws AcquireTimeoutError', () async {
+    test('a cold dial past its deadline throws AcquireTimeoutError', () async {
       final pool = boundedPool(acquireTimeout: const Duration(milliseconds: 100));
-      unawaited(pool.acquire()); // creator holds the slot
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      // F4: the deadline covers the cold dial, not just queue time.
       await expectLater(pool.acquire(), throwsA(isA<AcquireTimeoutError>()));
       await pool.close();
     });

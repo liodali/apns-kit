@@ -140,7 +140,7 @@ void main() {
     // A factory that never completes holds the only slot; the second acquisition
     // queues. Cancelling it must release the waiter without a connection.
     final pool = ApnsConnectionPool(
-      () => Completer<ApnsConnection>().future,
+      (abort) => Completer<ApnsConnection>().future,
       1,
       const NoopMetricsListener(),
       const NoopLogger(),

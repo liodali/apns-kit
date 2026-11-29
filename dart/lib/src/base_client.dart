@@ -215,7 +215,7 @@ abstract class ApnsHttp2Client {
     );
 
     return ApnsConnectionPool(
-      () => ApnsConnection.connect(connectionOptions),
+      (abort) => ApnsConnection.connect(connectionOptions, abort: abort),
       options.concurrentConnections,
       options.metricsListener ?? const NoopMetricsListener(),
       options.logger,

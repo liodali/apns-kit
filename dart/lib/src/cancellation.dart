@@ -16,12 +16,13 @@ import 'dart:async';
 /// `deliveryUnknown` is true, so a caller never accidentally resends a push that
 /// APNs may already have processed.
 ///
-/// A signal is single-use and settle-once: [cancel] is idempotent, and the
-/// request future settles exactly once whether it completes normally or is
-/// cancelled.
+/// A signal is single-use, settle-once, and owns a single request: do not share
+/// one signal across concurrent requests. [cancel] is idempotent, and the request
+/// future settles exactly once whether it completes normally or is cancelled.
 class ApnsCancellation {
   final Completer<void> _completer = Completer<void>();
   Timer? _timer;
+  final List<void Function()> _callbacks = [];
 
   /// Creates a signal that is cancelled only by an explicit [cancel] call.
   ApnsCancellation();
@@ -41,20 +42,34 @@ class ApnsCancellation {
 
   /// Cancels the request. Idempotent; safe to call from any callback.
   void cancel() {
-    _timer?.cancel();
-    _timer = null;
-    if (!_completer.isCompleted) {
-      _completer.complete();
+    releaseTimer();
+    if (_completer.isCompleted) return;
+    _completer.complete();
+    final callbacks = List.of(_callbacks);
+    _callbacks.clear();
+    for (final callback in callbacks) {
+      callback();
     }
   }
 
   /// Registers [callback] to run once when cancelled — immediately if already
-  /// cancelled. Used internally to wire the signal into acquisition and streams.
-  void onCancel(void Function() callback) {
+  /// cancelled. Returns a function that unregisters the callback; callers MUST
+  /// invoke it on every settlement path so a completed request is not retained
+  /// until a distant deadline (F6).
+  void Function() onCancel(void Function() callback) {
     if (isCancelled) {
       callback();
-    } else {
-      _completer.future.then((_) => callback());
+      return () {};
     }
+    _callbacks.add(callback);
+    return () => _callbacks.remove(callback);
+  }
+
+  /// Cancels the deadline timer (if any) without cancelling the signal. Used to
+  /// release a request-owned deadline once the request settles, so a long
+  /// deadline does not retain state after success (F6).
+  void releaseTimer() {
+    _timer?.cancel();
+    _timer = null;
   }
 }

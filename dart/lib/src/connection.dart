@@ -112,10 +112,25 @@ class ApnsConnection {
 
   /// Opens a connection and resolves once the server's first SETTINGS frame
   /// has arrived.
-  static Future<ApnsConnection> connect(ApnsConnectionOptions options) {
+  static Future<ApnsConnection> connect(ApnsConnectionOptions options,
+      {ApnsCancellation? abort}) {
     Socket? rawSocket;
     SecureSocket? tlsSocket;
     var abandoned = false;
+
+    void abandon() {
+      abandoned = true;
+      rawSocket?.destroy();
+      tlsSocket?.destroy();
+    }
+
+    // An abort (pool shutdown) is a closed-pool outcome; a timeout is its own
+    // error class (F7).
+    Object abandonmentError() => (abort != null && abort.isCancelled)
+        ? PoolClosedError()
+        : ConnectionTimeoutError(options.connectionTimeout ?? Duration.zero);
+
+    final unregisterAbort = abort?.onCancel(abandon);
 
     Future<ApnsConnection> attempt() async {
       final context = options.securityContext();
@@ -126,7 +141,7 @@ class ApnsConnection {
           rawSocket = raw;
           if (abandoned) {
             raw.destroy();
-            throw ConnectionTimeoutError(options.connectionTimeout ?? Duration.zero);
+            throw abandonmentError();
           }
           socket = await SecureSocket.secure(raw,
               context: context,
@@ -145,7 +160,7 @@ class ApnsConnection {
         // late socket is destroyed now rather than waiting for peer SETTINGS.
         if (abandoned) {
           socket.destroy();
-          throw ConnectionTimeoutError(options.connectionTimeout ?? Duration.zero);
+          throw abandonmentError();
         }
 
         final protocol = socket.selectedProtocol;
@@ -160,7 +175,7 @@ class ApnsConnection {
 
         if (abandoned) {
           socket.destroy();
-          throw ConnectionTimeoutError(options.connectionTimeout ?? Duration.zero);
+          throw abandonmentError();
         }
 
         return ApnsConnection._(socket, transport, options);
@@ -173,16 +188,25 @@ class ApnsConnection {
     }
 
     final timeout = options.connectionTimeout;
-    if (timeout == null || timeout <= Duration.zero) {
-      return attempt();
+    Future<ApnsConnection> result = attempt();
+    if (timeout != null && timeout > Duration.zero) {
+      result = result.timeout(timeout, onTimeout: () {
+        abandon();
+        throw ConnectionTimeoutError(timeout);
+      });
     }
-
-    return attempt().timeout(timeout, onTimeout: () {
-      abandoned = true;
-      rawSocket?.destroy();
-      tlsSocket?.destroy();
-      throw ConnectionTimeoutError(timeout);
-    });
+    if (abort != null) {
+      // Complete promptly on abort even if a setup stage is stalled (e.g. waiting
+      // for peer SETTINGS); abandon() destroys the sockets (F7).
+      result = Future.any([
+        result,
+        abort.whenCancelled.then((_) {
+          abandon();
+          throw abandonmentError();
+        }),
+      ]);
+    }
+    return result.whenComplete(() => unregisterAbort?.call());
   }
 
   /// `true` while the connection can accept new notifications.
@@ -232,8 +256,13 @@ class ApnsConnection {
     // Once the request stream exists, the request may reach APNs; a later
     // cancellation must report delivery as unknown (D2).
     var submitted = false;
+    void Function()? unregisterCancel;
     void settle(void Function() complete) {
       if (completer.isCompleted) return;
+      // Release the cancellation registration and any request-owned deadline so
+      // a completed request is not retained until a distant timer (F6).
+      unregisterCancel?.call();
+      cancellation?.releaseTimer();
       _inFlightCount--;
       _armIdleTimer();
       complete();
@@ -255,7 +284,7 @@ class ApnsConnection {
 
     submitted = true;
     if (cancellation != null) {
-      cancellation.onCancel(() {
+      unregisterCancel = cancellation.onCancel(() {
         if (completer.isCompleted) return;
         // Reset only this stream (RST_STREAM CANCEL), never the connection.
         stream.terminate();
