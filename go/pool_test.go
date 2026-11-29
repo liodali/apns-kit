@@ -174,3 +174,59 @@ func TestPoolAcquireTimeout(t *testing.T) {
 		t.Fatalf("expected DeadlineExceeded, got %v", err)
 	}
 }
+
+// F4: the acquisition deadline bounds a cold dial, not just queue time.
+func TestPoolAcquireTimeoutCoversColdDial(t *testing.T) {
+	factory := func(ctx context.Context) (*connection, error) {
+		<-ctx.Done() // stall until the deadline cancels the dial
+		return nil, ctx.Err()
+	}
+	p := newPool(factory, 1, noopLogger{})
+	p.acquireTimeout = 50 * time.Millisecond
+	defer p.close()
+
+	start := time.Now()
+	_, err := p.acquire(context.Background())
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected DeadlineExceeded, got %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 500*time.Millisecond {
+		t.Fatalf("cold dial not bounded by the acquisition deadline: %v", elapsed)
+	}
+}
+
+// F5: a cancelled creator returns promptly instead of blocking on another
+// caller's replacement acquisition.
+func TestPoolCancelledCreatorReturnsPromptly(t *testing.T) {
+	var calls int32
+	factory := func(ctx context.Context) (*connection, error) {
+		if atomic.AddInt32(&calls, 1) == 1 {
+			return nil, errors.New("first fail") // arm backoff
+		}
+		<-ctx.Done() // replacement blocks until cancelled
+		return nil, ctx.Err()
+	}
+	p := newPool(factory, 1, noopLogger{})
+	defer p.close()
+
+	_, _ = p.acquire(context.Background()) // arm the backoff
+
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	done2 := make(chan error, 1)
+	go func() { _, err := p.acquire(ctx2); done2 <- err }() // delayed creator
+	p.waitFor(t, "creator reservation", func() bool { return p.pending == 1 })
+
+	ctx3, cancel3 := context.WithCancel(context.Background())
+	defer cancel3()
+	go p.acquire(ctx3) // long-lived waiter
+	p.waitFor(t, "queued waiter", func() bool { return len(p.waiters) == 1 })
+
+	cancel2() // cancel the creator during backoff; replacement is blocked
+	select {
+	case <-done2:
+		// prompt return (F5)
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("cancelled creator blocked on replacement acquisition (F5)")
+	}
+}

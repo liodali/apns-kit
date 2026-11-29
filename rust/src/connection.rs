@@ -34,6 +34,10 @@ struct ConnState {
     last_used: Mutex<Instant>,
     /// Signalled when the in-flight count drops to zero (graceful drain, R4).
     drained: tokio::sync::Notify,
+    /// Coordinates request admission with idle eviction and shutdown so an
+    /// admitted request is never aborted as idle, and a closing connection
+    /// admits no new request (F3).
+    admission: Mutex<()>,
 }
 
 /// A single HTTP/2 connection. Notifications are multiplexed over it.
@@ -82,6 +86,7 @@ impl Connection {
                 closing: AtomicBool::new(false),
                 last_used: Mutex::new(Instant::now()),
                 drained: tokio::sync::Notify::new(),
+                admission: Mutex::new(()),
             });
             let driver_state = state.clone();
             let driver = Arc::new(tokio::spawn(async move {
@@ -97,14 +102,22 @@ impl Connection {
                 Some(tokio::spawn(async move {
                     loop {
                         tokio::time::sleep(idle).await;
-                        if st.closed.load(Ordering::SeqCst) || st.closing.load(Ordering::SeqCst) {
-                            return;
-                        }
-                        let elapsed = st.last_used.lock().unwrap().elapsed();
-                        if st.in_flight.load(Ordering::SeqCst) == 0 && elapsed >= idle {
-                            st.closing.store(true, Ordering::SeqCst);
-                            drv.abort();
-                            st.closed.store(true, Ordering::SeqCst);
+                        let should_close = {
+                            let _admit = st.admission.lock().unwrap();
+                            if st.closed.load(Ordering::SeqCst) || st.closing.load(Ordering::SeqCst) {
+                                return;
+                            }
+                            let elapsed = st.last_used.lock().unwrap().elapsed();
+                            if st.in_flight.load(Ordering::SeqCst) == 0 && elapsed >= idle {
+                                st.closing.store(true, Ordering::SeqCst);
+                                drv.abort();
+                                st.closed.store(true, Ordering::SeqCst);
+                                true
+                            } else {
+                                false
+                            }
+                        };
+                        if should_close {
                             return;
                         }
                     }
@@ -147,7 +160,10 @@ impl Connection {
 
     /// Marks the connection closing and stops its driver.
     pub fn shutdown(&self) {
-        self.state.closing.store(true, Ordering::SeqCst);
+        {
+            let _admit = self.state.admission.lock().unwrap();
+            self.state.closing.store(true, Ordering::SeqCst);
+        }
         if let Some(task) = &self.idle_task {
             task.abort();
         }
@@ -158,7 +174,10 @@ impl Connection {
     /// configured graceful-shutdown timeout, then stop the driver. With no
     /// timeout configured this terminates immediately.
     pub async fn close_graceful(&self) {
-        self.state.closing.store(true, Ordering::SeqCst);
+        {
+            let _admit = self.state.admission.lock().unwrap();
+            self.state.closing.store(true, Ordering::SeqCst);
+        }
         if let Some(task) = &self.idle_task {
             task.abort();
         }
@@ -205,9 +224,18 @@ impl Connection {
         headers: HashMap<String, String>,
         body: Option<Vec<u8>>,
     ) -> Result<RawResponse> {
-        if !self.usable() {
-            return Err(Error::ConnectionNotUsable);
-        }
+        // Admission shares the eviction/shutdown lock: check usability and take
+        // the in-flight reservation atomically so eviction cannot abort an
+        // admitted request, and closing cannot race a new admission (F3).
+        let _in_flight = {
+            let _admit = self.state.admission.lock().unwrap();
+            if !self.usable() {
+                return Err(Error::ConnectionNotUsable);
+            }
+            self.state.in_flight.fetch_add(1, Ordering::SeqCst);
+            *self.state.last_used.lock().unwrap() = Instant::now();
+            InFlightGuard(&self.state)
+        };
         let token = match &self.token_provider {
             Some(p) => Some(p.token()?),
             None => None,
@@ -227,10 +255,6 @@ impl Connection {
         }
         let end_stream = body.is_none();
         let request = builder.body(()).map_err(|e| Error::Http2(e.to_string()))?;
-
-        self.state.in_flight.fetch_add(1, Ordering::SeqCst);
-        *self.state.last_used.lock().unwrap() = Instant::now();
-        let _in_flight = InFlightGuard(&self.state);
 
         let result = self.do_request(request, body, end_stream).await;
 

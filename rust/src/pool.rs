@@ -150,7 +150,21 @@ impl Pool {
                 }
             };
             match action {
-                Action::Dial(delay) => return self.dial(delay).await,
+                Action::Dial(delay) => {
+                    // The acquisition deadline covers cold dials too, not just
+                    // queue time (F4). Timing out drops the dial, releasing its
+                    // reservation and waking waiters.
+                    if let Some(d) = deadline {
+                        let remaining = d.saturating_duration_since(Instant::now());
+                        return match tokio::time::timeout(remaining, self.dial(delay)).await {
+                            Ok(result) => result,
+                            Err(_) => Err(Error::AcquireTimeout(
+                                self.acquire_timeout.unwrap().as_millis() as u64,
+                            )),
+                        };
+                    }
+                    return self.dial(delay).await;
+                }
                 Action::Reuse(c) => return Ok(c),
                 Action::Wait => {
                     let _waiting = WaitingGuard(self);
@@ -545,5 +559,48 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(matches!(pool.acquire().await.err().expect("expected error"), Error::AcquireTimeout(_)));
         h1.abort();
+    }
+
+    /// F3: the running idle task must not abort a connection with an admitted
+    /// (in-flight) request, even after the idle period elapses.
+    #[tokio::test]
+    async fn idle_task_does_not_abort_admitted_request() {
+        let server = start_server().await;
+        let opts = opts_with(&server, Duration::from_millis(100), None);
+        let conn = Connection::connect(&opts).await.unwrap();
+        conn.begin_fake_request(); // admitted reservation
+        tokio::time::sleep(Duration::from_millis(350)).await; // idle task runs repeatedly
+        assert!(conn.usable(), "admitted request must survive idle eviction (F3)");
+        assert_eq!(conn.in_flight(), 1);
+        conn.end_fake_request();
+        server.stop();
+    }
+
+    /// F4: the acquisition deadline bounds a cold dial, not just queue time.
+    #[tokio::test]
+    async fn acquire_timeout_covers_cold_dial() {
+        let connect: ConnectFn = Arc::new(|| {
+            Box::pin(async {
+                tokio::time::sleep(Duration::from_secs(3600)).await;
+                Err(Error::ConnectionTimeout(0))
+            })
+        });
+        let pool = Pool::with_limits(connect, 1, Duration::ZERO, 0, Some(Duration::from_millis(100)));
+        let start = std::time::Instant::now();
+        let err = pool.acquire().await.err().expect("expected error");
+        assert!(matches!(err, Error::AcquireTimeout(_)));
+        assert!(start.elapsed() < Duration::from_secs(2), "cold dial not bounded");
+    }
+
+    /// F3: once closing wins, no new request is admitted.
+    #[tokio::test]
+    async fn closing_connection_rejects_admission() {
+        let server = start_server().await;
+        let opts = opts_for(&server);
+        let conn = Connection::connect(&opts).await.unwrap();
+        conn.shutdown();
+        let err = conn.request(std::collections::HashMap::new(), None).await.err().expect("expected error");
+        assert!(matches!(err, Error::ConnectionNotUsable));
+        server.stop();
     }
 }

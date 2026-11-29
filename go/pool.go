@@ -42,10 +42,16 @@ type pool struct {
 
 	maxQueued      int           // 0 = unbounded (X1)
 	acquireTimeout time.Duration // 0 = no deadline (X1)
+
+	// Pool-owned lifetime for replacement waiter servicing (F5).
+	ctx          context.Context
+	cancel       context.CancelFunc
+	replacements sync.WaitGroup
 }
 
 func newPool(factory func(ctx context.Context) (*connection, error), capacity int, logger Logger) *pool {
-	return &pool{factory: factory, capacity: capacity, logger: logger}
+	ctx, cancel := context.WithCancel(context.Background())
+	return &pool{factory: factory, capacity: capacity, logger: logger, ctx: ctx, cancel: cancel}
 }
 
 func (p *pool) acquire(ctx context.Context) (*connection, error) {
@@ -57,6 +63,12 @@ func (p *pool) acquire(ctx context.Context) (*connection, error) {
 	if len(p.connections)+p.pending < p.capacity {
 		p.pending++
 		p.mu.Unlock()
+		// The acquisition deadline covers cold dials too, not just queue time (F4).
+		if p.acquireTimeout > 0 {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, p.acquireTimeout)
+			defer cancel()
+		}
 		return p.create(ctx)
 	}
 	if c := p.pick(); c != nil {
@@ -207,10 +219,19 @@ func (p *pool) serveNextWaiter() {
 	w := p.waiters[0]
 	p.waiters = p.waiters[1:]
 	p.mu.Unlock()
-	// Use the waiter's own context so replacement setup stops if that caller
-	// cancels, instead of continuing on context.Background() (G2).
-	c, err := p.acquire(w.ctx)
-	w.ch <- acquireResult{c: c, err: err}
+	// Replacement work is pool-owned and tracked, so the completed caller returns
+	// promptly instead of blocking on another caller's acquisition (F5). It runs
+	// under the waiter's context (G2) and stops on pool shutdown.
+	p.replacements.Add(1)
+	go func() {
+		defer p.replacements.Done()
+		ctx, cancel := context.WithCancel(w.ctx)
+		stop := context.AfterFunc(p.ctx, cancel)
+		defer stop()
+		defer cancel()
+		c, err := p.acquire(ctx)
+		w.ch <- acquireResult{c: c, err: err}
+	}()
 }
 
 func (p *pool) close() {
@@ -224,6 +245,10 @@ func (p *pool) close() {
 	waiters := p.waiters
 	p.waiters = nil
 	p.mu.Unlock()
+
+	// Stop and drain tracked replacement work before settling waiters (F5).
+	p.cancel()
+	p.replacements.Wait()
 
 	var wg sync.WaitGroup
 	for _, c := range conns {
