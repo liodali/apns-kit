@@ -3,7 +3,7 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::sync::Notify;
 
@@ -11,6 +11,7 @@ use rand::Rng;
 
 use crate::connection::{Connection, ConnectionOptions};
 use crate::error::{Error, Result};
+use crate::metrics::Metrics;
 
 /// Opens a connection. Injected so tests can gate, delay, or fail dials.
 pub(crate) type ConnectFn =
@@ -31,6 +32,8 @@ struct PoolState {
     /// Slots reserved by in-progress dials. Counted toward capacity so concurrent
     /// cold-start acquisitions cannot exceed the connection limit (R1).
     pending: usize,
+    /// Acquisitions currently waiting for a slot (bounded by max_queued, X1).
+    waiting: usize,
     delay: Duration,
     closed: bool,
 }
@@ -47,6 +50,9 @@ pub(crate) struct Pool {
     connect: ConnectFn,
     capacity: usize,
     close_after_idle: Duration,
+    max_queued: usize,
+    acquire_timeout: Option<Duration>,
+    metrics: Arc<dyn Metrics>,
 }
 
 /// Releases a pending dial reservation on every exit path — success, error, and
@@ -63,22 +69,37 @@ impl Drop for Reservation<'_> {
     }
 }
 
+/// Releases a waiting-acquisition count on every exit path, including
+/// cancellation (X1, R2).
+struct WaitingGuard<'a>(&'a Pool);
+
+impl Drop for WaitingGuard<'_> {
+    fn drop(&mut self) {
+        let mut state = self.0.state.lock().unwrap();
+        state.waiting = state.waiting.saturating_sub(1);
+    }
+}
+
 impl Pool {
-    pub fn new(opts: Arc<ConnectionOptions>, capacity: usize, close_after_idle: Duration) -> Pool {
+    pub fn new(opts: Arc<ConnectionOptions>, capacity: usize, close_after_idle: Duration, max_queued: usize, acquire_timeout: Option<Duration>, metrics: Arc<dyn Metrics>) -> Pool {
         let connect: ConnectFn = Arc::new(move || {
             let opts = opts.clone();
             Box::pin(async move { Connection::connect(&opts).await })
         });
         Pool {
-            state: Mutex::new(PoolState { connections: Vec::new(), pending: 0, delay: Duration::ZERO, closed: false }),
+            state: Mutex::new(PoolState { connections: Vec::new(), pending: 0, waiting: 0, delay: Duration::ZERO, closed: false }),
             available: Notify::new(),
             connect,
             capacity,
             close_after_idle,
+            max_queued,
+            acquire_timeout,
+            metrics,
         }
     }
 
     pub async fn acquire(&self) -> Result<Arc<Connection>> {
+        let deadline = self.acquire_timeout.map(|t| Instant::now() + t);
         loop {
             let notified = self.available.notified();
             tokio::pin!(notified);
@@ -93,12 +114,15 @@ impl Pool {
                 // active streams so a long-running request is never aborted as
                 // "idle" (R3).
                 let idle = self.close_after_idle;
+                let metrics = self.metrics.clone();
                 state.connections.retain(|c| {
                     if !c.usable() {
+                        metrics.connection_removed();
                         return false;
                     }
                     if !idle.is_zero() && c.in_flight() == 0 && c.idle_for() > idle {
                         c.shutdown();
+                        metrics.connection_removed();
                         return false;
                     }
                     true
@@ -114,8 +138,13 @@ impl Pool {
                     c.touch();
                     Action::Reuse(c)
                 } else {
-                    // At capacity with every slot reserved by a pending dial:
-                    // register for a wakeup before releasing the lock.
+                    // Bound the waiting queue so work cannot grow without limit (X1).
+                    if self.max_queued > 0 && state.waiting >= self.max_queued {
+                        self.metrics.acquisition_overload();
+                        return Err(Error::Overload);
+                    }
+                    state.waiting += 1;
+                    // Register for a wakeup before releasing the lock.
                     notified.as_mut().enable();
                     Action::Wait
                 }
@@ -123,7 +152,19 @@ impl Pool {
             match action {
                 Action::Dial(delay) => return self.dial(delay).await,
                 Action::Reuse(c) => return Ok(c),
-                Action::Wait => notified.await,
+                Action::Wait => {
+                    let _waiting = WaitingGuard(self);
+                    if let Some(d) = deadline {
+                        let remaining = d.saturating_duration_since(Instant::now());
+                        if tokio::time::timeout(remaining, notified).await.is_err() {
+                            return Err(Error::AcquireTimeout(
+                                self.acquire_timeout.unwrap().as_millis() as u64,
+                            ));
+                        }
+                    } else {
+                        notified.await;
+                    }
+                }
             }
         }
     }
@@ -149,6 +190,7 @@ impl Pool {
                 let conn = Arc::new(conn);
                 state.connections.push(conn.clone());
                 drop(state);
+                self.metrics.connection_added();
                 Ok(conn)
             }
             Err(e) => {
@@ -156,6 +198,7 @@ impl Pool {
                     state.delay = next_delay(delay);
                 }
                 drop(state);
+                self.metrics.connection_creation_failed();
                 Err(e)
             }
         }
@@ -170,7 +213,7 @@ impl Pool {
                 return;
             }
             state.closed = true;
-            state.connections.drain(..).collect()
+            std::mem::take(&mut state.connections)
         };
         // Wake queued acquisitions so they observe the closed pool.
         self.available.notify_waiters();
@@ -178,6 +221,7 @@ impl Pool {
         // connection's graceful-shutdown deadline (R4).
         let mut handles = Vec::new();
         for c in conns {
+            self.metrics.connection_removed();
             handles.push(tokio::spawn(async move {
                 c.close_graceful().await;
             }));
@@ -221,12 +265,19 @@ fn jitter(delay: Duration) -> Duration {
 #[cfg(test)]
 impl Pool {
     fn with_connect(connect: ConnectFn, capacity: usize, close_after_idle: Duration) -> Pool {
+        Pool::with_limits(connect, capacity, close_after_idle, 0, None)
+    }
+
+    fn with_limits(connect: ConnectFn, capacity: usize, close_after_idle: Duration, max_queued: usize, acquire_timeout: Option<Duration>) -> Pool {
         Pool {
-            state: Mutex::new(PoolState { connections: Vec::new(), pending: 0, delay: Duration::ZERO, closed: false }),
+            state: Mutex::new(PoolState { connections: Vec::new(), pending: 0, waiting: 0, delay: Duration::ZERO, closed: false }),
             available: Notify::new(),
             connect,
             capacity,
             close_after_idle,
+            max_queued,
+            acquire_timeout,
+            metrics: Arc::new(crate::metrics::NoopMetrics),
         }
     }
 
@@ -453,5 +504,46 @@ mod tests {
             assert!(j >= d / 2 && j <= d, "jitter out of bounds: {j:?}");
         }
         assert_eq!(jitter(Duration::ZERO), Duration::ZERO);
+    }
+
+    /// X1: a full acquisition queue returns Overload instead of growing.
+    #[tokio::test]
+    async fn queue_bound_returns_overload() {
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let g = gate.clone();
+        let connect: ConnectFn = Arc::new(move || {
+            let g = g.clone();
+            Box::pin(async move {
+                g.notified().await;
+                Err(Error::ConnectionTimeout(0))
+            })
+        });
+        let pool = Arc::new(Pool::with_limits(connect, 1, Duration::ZERO, 1, None));
+        let p = pool.clone();
+        let h1 = tokio::spawn(async move { p.acquire().await }); // creator
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let p = pool.clone();
+        let h2 = tokio::spawn(async move { p.acquire().await }); // waiter (queue full)
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(matches!(pool.acquire().await.err().expect("expected error"), Error::Overload));
+        h1.abort();
+        h2.abort();
+    }
+
+    /// X1: an acquisition that waits past its deadline returns AcquireTimeout.
+    #[tokio::test]
+    async fn acquire_timeout_expires() {
+        let connect: ConnectFn = Arc::new(|| {
+            Box::pin(async {
+                tokio::time::sleep(Duration::from_secs(3600)).await;
+                Err(Error::ConnectionTimeout(0))
+            })
+        });
+        let pool = Arc::new(Pool::with_limits(connect, 1, Duration::ZERO, 0, Some(Duration::from_millis(100))));
+        let p = pool.clone();
+        let h1 = tokio::spawn(async move { p.acquire().await }); // creator occupies the slot
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(matches!(pool.acquire().await.err().expect("expected error"), Error::AcquireTimeout(_)));
+        h1.abort();
     }
 }

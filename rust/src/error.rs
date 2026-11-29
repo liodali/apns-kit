@@ -35,6 +35,12 @@ pub enum Error {
     StreamClosed,
     /// A connection was not established within the timeout.
     ConnectionTimeout(u64),
+    /// The acquisition queue is full (`max_queued_requests`); the request was
+    /// not submitted. Back off and retry later (X1).
+    Overload,
+    /// An acquisition waited longer than `acquire_timeout` for a connection;
+    /// the request was not submitted (X1).
+    AcquireTimeout(u64),
     /// APNs rejected a channel management request. Handling depends on the
     /// status: 400/403/404/405/410/413 rejections are permanent for the
     /// unchanged request (fix the request or credentials first); 429 means
@@ -68,6 +74,8 @@ impl fmt::Display for Error {
             Error::DeliveryUnknown => write!(f, "request submitted but its outcome is unknown; it may have been processed"),
             Error::StreamClosed => write!(f, "stream closed after response headers; the reply is incomplete"),
             Error::ConnectionTimeout(ms) => write!(f, "timed out after {ms} ms connecting to APNs"),
+            Error::Overload => write!(f, "too many queued requests; the client is overloaded"),
+            Error::AcquireTimeout(ms) => write!(f, "timed out after {ms} ms waiting for a connection"),
             Error::ChannelManagement { status_code, reason, .. } => {
                 write!(f, "channel management rejected with status {status_code}")?;
                 if let Some(r) = reason {

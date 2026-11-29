@@ -53,6 +53,15 @@ type ClientOptions struct {
 	CloseAfterIdle          time.Duration // negative disables; 0 uses DefaultCloseAfterIdle
 	GracefulShutdownTimeout time.Duration
 
+	// MaxQueuedRequests bounds how many acquisitions may wait for a connection at
+	// once (X1). 0 means unbounded. When the queue is full, acquire returns
+	// ErrOverload instead of growing an unbounded hidden queue.
+	MaxQueuedRequests int
+	// AcquireTimeout bounds how long an acquisition waits for a connection (X1),
+	// including queue time and dialing. 0 means no deadline; on expiry the
+	// acquisition returns context.DeadlineExceeded.
+	AcquireTimeout time.Duration
+
 	SocketFactory SocketFactory
 	Logger        Logger
 	Metrics       Metrics
@@ -154,6 +163,8 @@ func newClient(opts ClientOptions, defaultPort int) (*Client, error) {
 		c.onClose(func() { metrics.ConnectionRemoved() })
 		return c, nil
 	}, capacity, logger)
+	p.maxQueued = opts.MaxQueuedRequests
+	p.acquireTimeout = opts.AcquireTimeout
 
 	return &Client{pool: p, logger: logger, metrics: metrics}, nil
 }
@@ -213,6 +224,9 @@ func (c *Client) request(ctx context.Context, headers map[string]string, body []
 	for attempt := 0; ; attempt++ {
 		conn, err := c.pool.acquire(ctx)
 		if err != nil {
+			if errors.Is(err, ErrOverload) {
+				c.metrics.AcquisitionOverload()
+			}
 			if c.IsClosed() && (errors.Is(err, ErrPoolClosed) || errors.Is(err, ErrConnectionNotUsable)) {
 				return nil, ErrClientClosed
 			}
@@ -263,6 +277,9 @@ func (c *Client) SendNotification(ctx context.Context, n *Notification) (*Respon
 	}
 	resp := parseNotificationResponse(n, raw)
 	c.metrics.NotificationAcknowledged(resp, time.Since(start).Milliseconds())
+	if !resp.Accepted {
+		c.metrics.NotificationRejected(resp.StatusCode, resp.RejectionReason)
+	}
 	return resp, nil
 }
 

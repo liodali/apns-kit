@@ -29,6 +29,8 @@ enum Action {
     GoAwayCoveringThenDrop,
     /// Reply 201 with a channel ID.
     Respond201,
+    /// Send 200 response headers, then drop before the body (incomplete reply).
+    HeadersThenDrop,
 }
 
 struct RawServer {
@@ -100,6 +102,12 @@ impl RawServer {
                                     ]);
                                     // END_HEADERS | END_STREAM.
                                     let _ = tls.write_all(&frame(1, 0x5, stream_id, &headers)).await;
+                                }
+                                Action::HeadersThenDrop => {
+                                    let headers = hpack_headers(&[(":status", "200")]);
+                                    // END_HEADERS only; no body, no END_STREAM.
+                                    let _ = tls.write_all(&frame(1, 0x4, stream_id, &headers)).await;
+                                    return;
                                 }
                             }
                         }
@@ -217,5 +225,26 @@ async fn go_away_covering_stream_is_ambiguous() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(server.requests.load(Ordering::SeqCst), 1, "ambiguous creation was replayed");
     cm.close().await;
+    server.stop();
+}
+
+/// X5: the server sends response headers then disconnects before the body. The
+/// request was processed; the client must report an incomplete reply and must
+/// NOT replay it.
+#[tokio::test]
+async fn disconnect_after_headers_is_incomplete_not_replayed() {
+    let server = RawServer::start(|_| Action::HeadersThenDrop).await;
+    let client = Client::new(server.opts()).unwrap();
+    let result = client.send_notification(&Notification {
+        token: "a".repeat(64), topic: "com.example.app".into(),
+        push_type: Some(PushType::Alert),
+        payload: PayloadBuilder::new().alert_body("hi").build(),
+        ..Default::default()
+    }).await;
+    let err = result.unwrap_err();
+    assert!(matches!(err, Error::StreamClosed), "expected StreamClosed, got {err:?}");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(server.requests.load(Ordering::SeqCst), 1, "request was replayed");
+    client.close().await;
     server.stop();
 }

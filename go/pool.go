@@ -39,6 +39,9 @@ type pool struct {
 	waiters     []waiter
 	delay       time.Duration
 	closed      bool
+
+	maxQueued      int           // 0 = unbounded (X1)
+	acquireTimeout time.Duration // 0 = no deadline (X1)
 }
 
 func newPool(factory func(ctx context.Context) (*connection, error), capacity int, logger Logger) *pool {
@@ -60,14 +63,26 @@ func (p *pool) acquire(ctx context.Context) (*connection, error) {
 		p.mu.Unlock()
 		return c, nil
 	}
+	// Bound the acquisition queue so work cannot grow without limit (X1).
+	if p.maxQueued > 0 && len(p.waiters) >= p.maxQueued {
+		p.mu.Unlock()
+		return nil, ErrOverload
+	}
+	// Bound how long this acquisition waits for a connection (X1).
+	waitCtx := ctx
+	if p.acquireTimeout > 0 {
+		var cancel context.CancelFunc
+		waitCtx, cancel = context.WithTimeout(ctx, p.acquireTimeout)
+		defer cancel()
+	}
 	ch := make(chan acquireResult, 1)
-	p.waiters = append(p.waiters, waiter{ch: ch, ctx: ctx})
+	p.waiters = append(p.waiters, waiter{ch: ch, ctx: waitCtx})
 	p.mu.Unlock()
 
 	select {
 	case res := <-ch:
 		return res.c, res.err
-	case <-ctx.Done():
+	case <-waitCtx.Done():
 		p.mu.Lock()
 		for i, w := range p.waiters {
 			if w.ch == ch {
@@ -76,7 +91,7 @@ func (p *pool) acquire(ctx context.Context) (*connection, error) {
 			}
 		}
 		p.mu.Unlock()
-		return nil, ctx.Err()
+		return nil, waitCtx.Err()
 	}
 }
 

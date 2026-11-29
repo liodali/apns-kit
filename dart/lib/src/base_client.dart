@@ -102,6 +102,15 @@ class ApnsHttp2ClientOptions {
   /// rejected.
   final bool allowMissingAlpn;
 
+  /// Bounds how many acquisitions may wait for a connection at once (X1).
+  /// 0 means unbounded. When the queue is full, acquisition throws
+  /// [OverloadError] instead of growing an unbounded hidden queue.
+  final int maxQueuedRequests;
+
+  /// Bounds how long an acquisition waits for a connection (X1). Zero means no
+  /// deadline; on expiry it throws [AcquireTimeoutError].
+  final Duration acquireTimeout;
+
   /// Receives metrics about the client's behavior and performance.
   final ApnsClientMetricsListener? metricsListener;
 
@@ -123,6 +132,8 @@ class ApnsHttp2ClientOptions {
     this.socketFactory,
     this.onBadCertificate,
     this.allowMissingAlpn = true,
+    this.maxQueuedRequests = 0,
+    this.acquireTimeout = Duration.zero,
     this.metricsListener,
     this.logger = const NoopLogger(),
   });
@@ -209,6 +220,8 @@ abstract class ApnsHttp2Client {
       options.metricsListener ?? const NoopMetricsListener(),
       options.logger,
       shutdownDeadline: options.gracefulShutdownTimeout ?? const Duration(seconds: 30),
+      maxQueued: options.maxQueuedRequests,
+      acquireTimeout: options.acquireTimeout,
     );
   }
 
@@ -249,6 +262,7 @@ abstract class ApnsHttp2Client {
         } catch (error) {
           // A cancelled request may have been submitted; never replay it (D2).
           if (error is RequestCancelledError) {
+            metricsListener.handleRequestCancelled(error.deliveryUnknown);
             rethrow;
           }
           final unprocessed =

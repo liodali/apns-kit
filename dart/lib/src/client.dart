@@ -71,6 +71,10 @@ class ApnsClient extends ApnsHttp2Client {
         logger,
       );
       metricsListener.handleNotificationAcknowledged(response, stopwatch.elapsed);
+      if (!response.accepted) {
+        metricsListener.handleNotificationRejected(
+            response.statusCode, response.rejectionReason);
+      }
       return response;
     } catch (_) {
       metricsListener.handleWriteFailure(notification.topic);

@@ -15,6 +15,7 @@ use crate::auth::{SigningKey, TokenProvider};
 use crate::connection::ConnectionOptions;
 use crate::constants::*;
 use crate::error::{Error, Result};
+use crate::metrics::{Metrics, NoopMetrics};
 use crate::notification::*;
 use crate::pool::Pool;
 
@@ -68,6 +69,14 @@ pub struct ClientOptions {
     /// `None` uses the default; `Some(Duration::ZERO)` disables idle close.
     pub close_after_idle: Option<Duration>,
     pub graceful_shutdown_timeout: Option<Duration>,
+    /// Bounds how many acquisitions may wait for a connection at once (X1).
+    /// 0 means unbounded; when full, acquisition returns [`Error::Overload`].
+    pub max_queued_requests: usize,
+    /// Bounds how long an acquisition waits for a connection (X1). `None` means
+    /// no deadline; on expiry acquisition returns [`Error::AcquireTimeout`].
+    pub acquire_timeout: Option<Duration>,
+    /// Receives client metrics (X4). `None` discards them.
+    pub metrics: Option<Arc<dyn Metrics>>,
 }
 
 const MAX_RETRIES: usize = 3;
@@ -77,6 +86,7 @@ pub struct Client {
     pool: Arc<Pool>,
     closed: AtomicBool,
     close_once: tokio::sync::OnceCell<()>,
+    metrics: Arc<dyn Metrics>,
 }
 
 impl Client {
@@ -125,8 +135,9 @@ impl Client {
             graceful_shutdown_timeout: opts.graceful_shutdown_timeout,
         });
 
-        let pool = Arc::new(Pool::new(conn_opts, capacity, close_after_idle));
-        Ok(Client { pool, closed: AtomicBool::new(false), close_once: tokio::sync::OnceCell::new() })
+        let metrics: Arc<dyn Metrics> = opts.metrics.clone().unwrap_or_else(|| Arc::new(NoopMetrics));
+        let pool = Arc::new(Pool::new(conn_opts, capacity, close_after_idle, opts.max_queued_requests, opts.acquire_timeout, metrics.clone()));
+        Ok(Client { pool, closed: AtomicBool::new(false), close_once: tokio::sync::OnceCell::new(), metrics })
     }
 
     /// Gracefully shuts down the client, closing all connections. Concurrent
@@ -198,8 +209,21 @@ impl Client {
         if self.is_closed() {
             return Err(Error::ClientClosed);
         }
-        let raw = self.request(build_notification_headers(n), Some(n.payload.clone().into_bytes())).await?;
-        Ok(parse_notification_response(n, &raw))
+        self.metrics.notification_sent(&n.topic);
+        let start = std::time::Instant::now();
+        let raw = match self.request(build_notification_headers(n), Some(n.payload.clone().into_bytes())).await {
+            Ok(raw) => raw,
+            Err(e) => {
+                self.metrics.write_failure(&n.topic);
+                return Err(e);
+            }
+        };
+        self.metrics.notification_acknowledged(raw.status_code, start.elapsed());
+        let resp = parse_notification_response(n, &raw);
+        if !resp.accepted {
+            self.metrics.notification_rejected(raw.status_code, resp.rejection_reason.as_deref());
+        }
+        Ok(resp)
     }
 
     /// Broadcasts a Live Activity update to a channel (iOS 18+).

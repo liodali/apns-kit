@@ -69,6 +69,16 @@ abstract class ApnsClientMetricsListener {
 
   /// A connection attempt failed.
   void handleConnectionCreationFailed() {}
+
+  /// The gateway rejected a notification (status and APNs reason, if any).
+  void handleNotificationRejected(int status, String? reason) {}
+
+  /// A request was cancelled; [deliveryUnknown] is true when it may already have
+  /// been submitted to APNs.
+  void handleRequestCancelled(bool deliveryUnknown) {}
+
+  /// An acquisition was rejected because the waiting queue was full (X1).
+  void handleAcquisitionOverload() {}
 }
 
 /// A metrics listener that discards everything.

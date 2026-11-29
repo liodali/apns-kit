@@ -29,6 +29,7 @@ mod connection;
 pub mod constants;
 mod error;
 mod live_activity;
+pub mod metrics;
 mod mock_server;
 mod notification;
 mod payload;
@@ -39,6 +40,7 @@ pub use channel::{ChannelConfiguration, ChannelManagementClient, CreatedChannel,
 pub use client::{Client, ClientCredentials, ClientOptions, SocketFactory};
 pub use constants::*;
 pub use error::{Error, Result};
+pub use metrics::{Metrics, NoopMetrics};
 pub use live_activity::{
     live_activity_topic, AlertText, LiveActivityNotification, LiveActivityPayloadBuilder,
     LIVE_ACTIVITY_TOPIC_SUFFIX,

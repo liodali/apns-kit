@@ -40,11 +40,17 @@ class ApnsConnectionPool {
   bool _closed = false;
   Future<void>? _closeFuture;
   final Duration _shutdownDeadline;
+  final int _maxQueued;
+  final Duration _acquireTimeout;
 
   ApnsConnectionPool(
       this._connectionFactory, this._capacity, this._metricsListener, this._logger,
-      {Duration shutdownDeadline = const Duration(seconds: 30)})
-      : _shutdownDeadline = shutdownDeadline;
+      {Duration shutdownDeadline = const Duration(seconds: 30),
+      int maxQueued = 0,
+      Duration acquireTimeout = Duration.zero})
+      : _shutdownDeadline = shutdownDeadline,
+        _maxQueued = maxQueued,
+        _acquireTimeout = acquireTimeout;
 
   Future<ApnsConnection> acquire({ApnsCancellation? cancellation}) {
     if (_closed) {
@@ -81,6 +87,11 @@ class ApnsConnectionPool {
       return Future.value(connection);
     }
 
+    // Bound the acquisition queue so work cannot grow without limit (X1).
+    if (_maxQueued > 0 && _waiters.length >= _maxQueued) {
+      _metricsListener.handleAcquisitionOverload();
+      return Future.error(OverloadError());
+    }
     // Every slot is taken by a connection still being created (or one that is
     // closing); wait for a slot to free up.
     final waiter = Completer<ApnsConnection>();
@@ -93,7 +104,14 @@ class ApnsConnectionPool {
         }
       });
     }
-    return waiter.future;
+    var future = waiter.future;
+    if (_acquireTimeout > Duration.zero) {
+      future = future.timeout(_acquireTimeout, onTimeout: () {
+        _waiters.remove(waiter);
+        throw AcquireTimeoutError(_acquireTimeout);
+      });
+    }
+    return future;
   }
 
   /// Closes every connection, waiting for in-flight notifications, and fails

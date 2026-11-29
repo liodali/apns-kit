@@ -293,3 +293,39 @@ async fn invalid_port_rejected() {
     opts.port = Some(0);
     assert!(Client::new(opts).is_err());
 }
+
+// X4: the Rust client exposes a metrics surface (connection lifecycle + sends).
+#[derive(Default)]
+struct RecordingMetrics {
+    added: std::sync::atomic::AtomicUsize,
+    removed: std::sync::atomic::AtomicUsize,
+    sent: std::sync::atomic::AtomicUsize,
+    acknowledged: std::sync::atomic::AtomicUsize,
+}
+impl Metrics for RecordingMetrics {
+    fn connection_added(&self) { self.added.fetch_add(1, std::sync::atomic::Ordering::SeqCst); }
+    fn connection_removed(&self) { self.removed.fetch_add(1, std::sync::atomic::Ordering::SeqCst); }
+    fn notification_sent(&self, _: &str) { self.sent.fetch_add(1, std::sync::atomic::Ordering::SeqCst); }
+    fn notification_acknowledged(&self, _: u16, _: Duration) { self.acknowledged.fetch_add(1, std::sync::atomic::Ordering::SeqCst); }
+}
+
+#[tokio::test]
+async fn metrics_report_lifecycle_and_sends() {
+    let e = env(false, vec![]).await;
+    let metrics = std::sync::Arc::new(RecordingMetrics::default());
+    let mut opts = e.opts();
+    opts.metrics = Some(metrics.clone());
+    let client = Client::new(opts).unwrap();
+    client.send_notification(&Notification {
+        token: device_token(), topic: TOPIC.into(), push_type: Some(PushType::Alert),
+        payload: PayloadBuilder::new().alert_body("Hello").build(),
+        ..Default::default()
+    }).await.unwrap();
+    client.close().await;
+    use std::sync::atomic::Ordering;
+    assert_eq!(metrics.sent.load(Ordering::SeqCst), 1);
+    assert_eq!(metrics.acknowledged.load(Ordering::SeqCst), 1);
+    assert_eq!(metrics.added.load(Ordering::SeqCst), 1);
+    assert_eq!(metrics.removed.load(Ordering::SeqCst), 1);
+    e.server.stop();
+}

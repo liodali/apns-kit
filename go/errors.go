@@ -27,6 +27,9 @@ var (
 	// processed it, so it is never retried automatically; resending may
 	// duplicate a notification or create a second channel.
 	ErrDeliveryUnknown = errors.New("apnskit: request submitted but its outcome is unknown; it may have been processed")
+	// ErrOverload reports that the acquisition queue is full (MaxQueuedRequests).
+	// The request was not submitted; back off and retry later.
+	ErrOverload = errors.New("apnskit: too many queued requests; the client is overloaded")
 )
 
 // ConnectionTimeoutError is returned when a connection is not established in time.

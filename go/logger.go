@@ -36,6 +36,11 @@ type Metrics interface {
 	ConnectionAdded()
 	ConnectionRemoved()
 	ConnectionCreationFailed()
+	// NotificationRejected reports a gateway rejection (status and APNs reason).
+	NotificationRejected(status int, reason string)
+	// AcquisitionOverload reports an acquisition rejected because the queue was
+	// full (X1).
+	AcquisitionOverload()
 }
 
 // NoopMetrics discards all metrics.
@@ -48,3 +53,5 @@ func (NoopMetrics) WriteFailure(string)                      {}
 func (NoopMetrics) ConnectionAdded()                         {}
 func (NoopMetrics) ConnectionRemoved()                       {}
 func (NoopMetrics) ConnectionCreationFailed()                {}
+func (NoopMetrics) NotificationRejected(int, string)         {}
+func (NoopMetrics) AcquisitionOverload()                     {}

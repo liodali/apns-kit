@@ -128,3 +128,49 @@ func TestPoolWaiterCancellationStopsReplacement(t *testing.T) {
 	// without it, an orphaned background dial keeps pending == 1 forever.
 	p.waitFor(t, "replacement reservation released", func() bool { return p.pending == 0 })
 }
+// X1: a full acquisition queue returns ErrOverload instead of growing unbounded.
+func TestPoolQueueBoundOverload(t *testing.T) {
+	gate := make(chan struct{})
+	factory := func(ctx context.Context) (*connection, error) {
+		<-gate
+		return nil, errors.New("blocked")
+	}
+	p := newPool(factory, 1, noopLogger{})
+	p.maxQueued = 1
+	defer p.close()
+
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	defer cancel1()
+	go p.acquire(ctx1) // creator
+	p.waitFor(t, "creator reservation", func() bool { return p.pending == 1 })
+
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	defer cancel2()
+	go p.acquire(ctx2) // waiter fills the queue
+	p.waitFor(t, "queued waiter", func() bool { return len(p.waiters) == 1 })
+
+	if _, err := p.acquire(context.Background()); !errors.Is(err, ErrOverload) {
+		t.Fatalf("expected ErrOverload, got %v", err)
+	}
+	close(gate)
+}
+
+// X1: an acquisition that waits past its deadline returns context.DeadlineExceeded.
+func TestPoolAcquireTimeout(t *testing.T) {
+	factory := func(ctx context.Context) (*connection, error) {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	p := newPool(factory, 1, noopLogger{})
+	p.acquireTimeout = 100 * time.Millisecond
+	defer p.close()
+
+	ctx1, cancel1 := context.WithCancel(context.Background())
+	defer cancel1()
+	go p.acquire(ctx1) // creator occupies the slot
+	p.waitFor(t, "creator reservation", func() bool { return p.pending == 1 })
+
+	if _, err := p.acquire(context.Background()); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected DeadlineExceeded, got %v", err)
+	}
+}

@@ -48,6 +48,21 @@ class RequestCancelledError extends ApnsError {
             : 'The request was cancelled before it was submitted to APNs.');
 }
 
+/// Raised when the acquisition queue is full (`maxQueuedRequests`). The request
+/// was not submitted; back off and retry later (X1).
+class OverloadError extends ApnsError {
+  OverloadError()
+      : super('Too many queued requests; the client is overloaded.');
+}
+
+/// Raised when an acquisition waits longer than `acquireTimeout` for a
+/// connection (X1). The request was not submitted.
+class AcquireTimeoutError extends ApnsError {
+  AcquireTimeoutError(Duration timeout)
+      : super('Timed out after ${timeout.inMilliseconds} ms waiting for a '
+            'connection from the pool.');
+}
+
 /// Raised when a connection could not be established within the configured
 /// connection timeout.
 class ConnectionTimeoutError extends ApnsError {
