@@ -147,6 +147,7 @@ func (p *pool) create(ctx context.Context) (*connection, error) {
 		return nil, ErrPoolClosed
 	}
 	p.connections = append(p.connections, c)
+	c.onCapacityReleased = p.serveWaiters
 	c.onClose(func() { p.remove(c) })
 	p.mu.Unlock()
 	p.serveWaiters()
@@ -177,7 +178,8 @@ func jitterDelay(d time.Duration) time.Duration {
 func (p *pool) pick() *connection {
 	var best *connection
 	for _, c := range p.connections {
-		if c.usable() && (best == nil || c.inFlight.Load() < best.inFlight.Load()) {
+		// Capacity-aware (B2): never select a healthy but saturated connection.
+		if c.usable() && c.hasStreamCapacity() && (best == nil || c.inFlight.Load() < best.inFlight.Load()) {
 			best = c
 		}
 	}

@@ -246,6 +246,18 @@ func (c *Client) request(ctx context.Context, headers map[string]string, body []
 		if err == nil {
 			return resp, nil
 		}
+		if errors.Is(err, ErrStreamSaturated) {
+			// Healthy connection at its stream cap (B2): re-acquire so the pool
+			// can wait for capacity or use another connection. This does not
+			// consume the unprocessed-retry budget, mark the connection dead, or
+			// replay the request; it is bounded by the caller's context and the
+			// pool's acquisition deadline.
+			attempt--
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, ctxErr
+			}
+			continue
+		}
 		// Retry only failures that prove the request was not processed
 		// (refused stream, GOAWAY above last-stream-ID, connection closing
 		// before submission). Ambiguous outcomes (ErrDeliveryUnknown) and

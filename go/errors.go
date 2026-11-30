@@ -32,6 +32,11 @@ var (
 	ErrOverload = errors.New("apnskit: too many queued requests; the client is overloaded")
 	// ErrResponseTooLarge reports a reply body exceeding MaxResponseBodySize (X1).
 	ErrResponseTooLarge = errors.New("apnskit: response body exceeds the configured size limit")
+	// ErrStreamSaturated reports a healthy connection that is at its client-side
+	// stream cap (B2). It is distinct from ErrConnectionNotUsable: the connection
+	// is alive and the pool should wait for capacity or use another connection,
+	// not treat it as dead or replay the request.
+	ErrStreamSaturated = errors.New("apnskit: connection is at its concurrent-stream capacity")
 )
 
 // ConnectionTimeoutError is returned when a connection is not established in time.

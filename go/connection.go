@@ -55,6 +55,12 @@ type connection struct {
 	mu             sync.Mutex
 	idleTimer      *time.Timer
 	closeListeners []func()
+
+	// admissionMu makes the usability check and stream reservation atomic (B1).
+	admissionMu sync.Mutex
+	// onCapacityReleased is set by the pool to wake capacity waiters whenever a
+	// stream reservation is released (B2).
+	onCapacityReleased func()
 }
 
 func dialConnection(ctx context.Context, opts connectionOptions) (*connection, error) {
@@ -109,6 +115,12 @@ func (c *connection) usable() bool {
 	return !c.closing.Load() && c.cc.CanTakeNewRequest()
 }
 
+// hasStreamCapacity reports whether the connection can admit another stream
+// under the client-side cap (B2). A zero cap defers to the peer's stream limit.
+func (c *connection) hasStreamCapacity() bool {
+	return c.opts.maxConcurrentStreams <= 0 || c.inFlight.Load() < c.opts.maxConcurrentStreams
+}
+
 func (c *connection) onClose(fn func()) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -149,14 +161,36 @@ const (
 
 // request sends a request and returns the server's reply.
 func (c *connection) request(ctx context.Context, headers map[string]string, body []byte, onWritten func()) (*rawResponse, error) {
+	// Atomic admission (B1): the usability check and the stream reservation
+	// happen under one lock so concurrent callers cannot exceed the cap.
+	c.admissionMu.Lock()
 	if !c.usable() {
+		c.admissionMu.Unlock()
 		return nil, ErrConnectionNotUsable
 	}
-	// Client-side stream cap (X1): at capacity, let the pool use another
-	// connection rather than queueing hidden work.
 	if c.opts.maxConcurrentStreams > 0 && c.inFlight.Load() >= c.opts.maxConcurrentStreams {
-		return nil, ErrConnectionNotUsable
+		c.admissionMu.Unlock()
+		// Healthy but full (B2): distinct from a dead connection.
+		return nil, ErrStreamSaturated
 	}
+	c.inFlight.Add(1)
+	c.admissionMu.Unlock()
+
+	// A slot is reserved; release it on every success/error/cancellation path and
+	// wake pool capacity waiters (B2).
+	released := false
+	release := func() {
+		if released {
+			return
+		}
+		released = true
+		c.inFlight.Add(-1)
+		c.armIdleTimer()
+		if fn := c.onCapacityReleased; fn != nil {
+			fn()
+		}
+	}
+	defer release()
 
 	var authToken *AuthenticationToken
 	if c.opts.tokenProvider != nil {
@@ -194,15 +228,12 @@ func (c *connection) request(ctx context.Context, headers map[string]string, bod
 	}
 
 	c.clearIdleTimer()
-	c.inFlight.Add(1)
 	if onWritten != nil {
 		onWritten()
 	}
 
 	resp, err := c.cc.RoundTrip(req)
 	if err != nil {
-		c.inFlight.Add(-1)
-		c.armIdleTimer()
 		// Cancellation is the caller's decision, not a connection failure:
 		// preserve it and leave the connection alone.
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -231,8 +262,6 @@ func (c *connection) request(ctx context.Context, headers map[string]string, bod
 	}
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	resp.Body.Close()
-	c.inFlight.Add(-1)
-	c.armIdleTimer()
 	if err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, ctxErr
