@@ -61,4 +61,30 @@ void main() {
       expect(copy.apnsId, 'id1');
     });
   });
+
+  group('shared options composition (M1)', () {
+    test('withOptions composes NotificationOptions', () {
+      const options = NotificationOptions(
+        expiration: ApnsExpiration.deliverOnce(),
+        priority: DeliveryPriority.conservePower,
+        collapseId: 'c',
+        apnsId: 'id',
+      );
+      final n = SimpleApnsPushNotification.withOptions(
+        token: 'a' * 64, topic: 'com.example.app', payload: '{}',
+        options: options,
+      );
+      expect(n.collapseId, 'c');
+      expect(n.apnsId, 'id');
+      expect(n.priority, DeliveryPriority.conservePower);
+      expect(buildNotificationHeaders(n)['apns-expiration'], '0');
+    });
+
+    test('default options omit the expiration header', () {
+      final n = SimpleApnsPushNotification.withOptions(
+        token: 'a' * 64, topic: 'com.example.app', payload: '{}',
+      );
+      expect(buildNotificationHeaders(n).containsKey('apns-expiration'), isFalse);
+    });
+  });
 }

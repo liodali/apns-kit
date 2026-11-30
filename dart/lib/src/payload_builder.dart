@@ -55,10 +55,15 @@ Map<String, Object?>? _snapshotMap(Map<String, Object?>? map) => map == null
 /// Builds APNs notification payloads: the `aps` dictionary with Apple's keys,
 /// plus custom top-level properties.
 ///
+/// This is the general-purpose, low-level escape hatch (M7): it can express most
+/// payloads but does not enforce every Live Activity rule. For Live Activities,
+/// prefer [LiveActivityPayloadBuilder], the safe, discoverable path that validates
+/// Apple's start/update/end rules at build time. Both share the same internal
+/// serialization helpers so their wire output stays consistent.
+///
 /// Setting a Live Activity [setEvent] makes this a Live Activity payload: the
 /// sound moves into the alert, and localized titles and bodies are written as
 /// `{"loc-key", "loc-args"}` objects, as ActivityKit expects.
-/// `LiveActivityPayloadBuilder` is a stricter alternative for Live Activities.
 class ApnsPayloadBuilder {
   static const _apsKey = 'aps';
 

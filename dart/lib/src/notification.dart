@@ -169,6 +169,27 @@ class _AtExpiration extends ApnsExpiration {
   }
 }
 
+/// Shared optional request options composed into concrete notifications (M1).
+/// Required routing fields (token/topic/payload) stay in the notification
+/// constructors; this carries the reusable optional settings so they are not
+/// redeclared per request type.
+///
+/// [expiration] uses the same forms as the notification constructors
+/// ([ApnsExpiration], [DateTime], `0`, or `null` to omit the header).
+class NotificationOptions {
+  final Object? expiration;
+  final DeliveryPriority? priority;
+  final String? collapseId;
+  final String? apnsId;
+
+  const NotificationOptions({
+    this.expiration,
+    this.priority,
+    this.collapseId,
+    this.apnsId,
+  });
+}
+
 /// Validates an expiration value: an [ApnsExpiration], a [DateTime], the integer
 /// `0`, or `null`.
 void checkExpiration(Object? expiration) {
@@ -217,6 +238,27 @@ class SimpleApnsPushNotification implements ApnsPushNotification {
             : expiration {
     checkExpiration(this.expiration);
   }
+
+  /// Creates a notification composing shared [NotificationOptions] (M1). Routing
+  /// fields stay explicit; [options] supplies expiration/priority/collapseId/
+  /// apnsId. A null [NotificationOptions.expiration] omits the header — use the
+  /// main constructor for the one-day default.
+  SimpleApnsPushNotification.withOptions({
+    required String token,
+    required String topic,
+    required String payload,
+    NotificationOptions options = const NotificationOptions(),
+    PushType? pushType,
+  }) : this(
+          token: token,
+          topic: topic,
+          payload: payload,
+          expiration: options.expiration,
+          priority: options.priority ?? DeliveryPriority.immediate,
+          pushType: pushType,
+          collapseId: options.collapseId,
+          apnsId: options.apnsId,
+        );
 
   static const _defaultExpirationSentinel = Object();
 
