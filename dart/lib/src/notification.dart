@@ -117,8 +117,62 @@ abstract interface class ApnsPushNotification {
   String? get apnsId;
 }
 
-/// Validates an expiration value: a [DateTime], the integer `0`, or `null`.
+/// A typed APNs expiration (M3): the three wire meanings are explicit, so invalid
+/// values cannot compile. Pass one to a notification's `expiration`, or keep using
+/// the legacy [DateTime] / `0` / `null` forms.
+sealed class ApnsExpiration {
+  const ApnsExpiration();
+
+  /// Omit the `apns-expiration` header; APNs applies its own storage policy.
+  const factory ApnsExpiration.omit() = _OmitExpiration;
+
+  /// Deliver once and do not store (`apns-expiration: 0`).
+  const factory ApnsExpiration.deliverOnce() = _DeliverOnceExpiration;
+
+  /// Store until [timestamp] (`apns-expiration`: epoch seconds).
+  const factory ApnsExpiration.at(DateTime timestamp) = _AtExpiration;
+
+  /// The `apns-expiration` header value, or `null` to omit the header.
+  String? get headerValue;
+
+  /// Converts a legacy expiration ([DateTime], the integer `0`, `null`, or an
+  /// [ApnsExpiration]) to a typed value. Throws [ArgumentError] for anything else.
+  static ApnsExpiration fromLegacy(Object? value) {
+    if (value == null) return const ApnsExpiration.omit();
+    if (value == 0) return const ApnsExpiration.deliverOnce();
+    if (value is DateTime) return ApnsExpiration.at(value);
+    if (value is ApnsExpiration) return value;
+    throw ArgumentError.value(value, 'expiration',
+        'Must be a DateTime, the integer 0, null, or an ApnsExpiration');
+  }
+}
+
+class _OmitExpiration extends ApnsExpiration {
+  const _OmitExpiration();
+  @override
+  String? get headerValue => null;
+}
+
+class _DeliverOnceExpiration extends ApnsExpiration {
+  const _DeliverOnceExpiration();
+  @override
+  String? get headerValue => '0';
+}
+
+class _AtExpiration extends ApnsExpiration {
+  const _AtExpiration(this.timestamp);
+  final DateTime timestamp;
+  @override
+  String? get headerValue {
+    final seconds = timestamp.millisecondsSinceEpoch ~/ 1000;
+    return '${seconds < 0 ? 0 : seconds}';
+  }
+}
+
+/// Validates an expiration value: an [ApnsExpiration], a [DateTime], the integer
+/// `0`, or `null`.
 void checkExpiration(Object? expiration) {
+  if (expiration is ApnsExpiration) return;
   if (expiration != null && expiration is! DateTime && expiration != 0) {
     throw ArgumentError.value(
         expiration, 'expiration', 'Must be a DateTime, the integer 0, or null');
@@ -253,6 +307,7 @@ const _apnsPathPrefix = '/3/device/';
 /// Formats an expiration as the `apns-expiration` header value, or `null` to
 /// omit the header.
 String? formatExpiration(Object? expiration) {
+  if (expiration is ApnsExpiration) return expiration.headerValue;
   if (expiration == 0) return '0';
   if (expiration is DateTime) {
     final seconds = expiration.millisecondsSinceEpoch ~/ 1000;
