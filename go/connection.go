@@ -33,6 +33,7 @@ type connectionOptions struct {
 	socketFactory           SocketFactory
 	logger                  Logger
 	maxResponseBodyBytes    int64
+	maxConcurrentStreams    int64
 }
 
 // DefaultMaxResponseBodySize caps the reply body read into memory (X1). APNs
@@ -149,6 +150,11 @@ const (
 // request sends a request and returns the server's reply.
 func (c *connection) request(ctx context.Context, headers map[string]string, body []byte, onWritten func()) (*rawResponse, error) {
 	if !c.usable() {
+		return nil, ErrConnectionNotUsable
+	}
+	// Client-side stream cap (X1): at capacity, let the pool use another
+	// connection rather than queueing hidden work.
+	if c.opts.maxConcurrentStreams > 0 && c.inFlight.Load() >= c.opts.maxConcurrentStreams {
 		return nil, ErrConnectionNotUsable
 	}
 

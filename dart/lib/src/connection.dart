@@ -51,6 +51,10 @@ class ApnsConnectionOptions {
   /// Caps the reply body read into memory (X1). Defaults to 1 MiB.
   final int maxResponseBodyBytes;
 
+  /// Client-side cap on concurrent in-flight streams per connection (X1).
+  /// 0 relies on the peer's stream limit only.
+  final int maxConcurrentStreams;
+
   ApnsConnectionOptions({
     required this.host,
     required this.port,
@@ -64,6 +68,7 @@ class ApnsConnectionOptions {
     this.onBadCertificate,
     this.allowMissingAlpn = true,
     this.maxResponseBodyBytes = 1 << 20,
+    this.maxConcurrentStreams = 0,
   });
 }
 
@@ -243,6 +248,12 @@ class ApnsConnection {
     }
     if (cancellation != null && cancellation.isCancelled) {
       return Future.error(RequestCancelledError());
+    }
+    // Client-side stream cap (X1): at capacity, let the pool use another
+    // connection rather than queueing hidden work.
+    if (_options.maxConcurrentStreams > 0 &&
+        _inFlightCount >= _options.maxConcurrentStreams) {
+      return Future.error(ConnectionNotUsableError());
     }
 
     final tokenProvider = _options.tokenProvider;

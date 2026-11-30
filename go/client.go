@@ -66,6 +66,10 @@ type ClientOptions struct {
 	// DefaultMaxResponseBodySize.
 	MaxResponseBodySize int64
 
+	// MaxConcurrentStreams caps concurrent in-flight streams per connection (X1).
+	// 0 relies on the peer's stream limit only.
+	MaxConcurrentStreams int64
+
 	SocketFactory SocketFactory
 	Logger        Logger
 	Metrics       Metrics
@@ -154,6 +158,7 @@ func newClient(opts ClientOptions, defaultPort int) (*Client, error) {
 		socketFactory:           opts.SocketFactory,
 		logger:                  logger,
 		maxResponseBodyBytes:    opts.MaxResponseBodySize,
+		maxConcurrentStreams:    opts.MaxConcurrentStreams,
 	}
 
 	p := newPool(func(ctx context.Context) (*connection, error) {

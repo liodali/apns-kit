@@ -77,6 +77,9 @@ pub struct ClientOptions {
     pub acquire_timeout: Option<Duration>,
     /// Caps the reply body read into memory (X1). `None` uses the 1 MiB default.
     pub max_response_body_size: Option<usize>,
+    /// Client-side cap on concurrent in-flight streams per connection (X1).
+    /// 0 (default) relies on the peer's stream limit only.
+    pub max_concurrent_streams: usize,
     /// Receives client metrics (X4). `None` discards them.
     pub metrics: Option<Arc<dyn Metrics>>,
 }
@@ -136,6 +139,7 @@ impl Client {
             close_after_idle,
             graceful_shutdown_timeout: opts.graceful_shutdown_timeout,
             max_response_body_bytes: opts.max_response_body_size.unwrap_or(DEFAULT_MAX_RESPONSE_BODY_SIZE),
+            max_concurrent_streams: opts.max_concurrent_streams,
         });
 
         let metrics: Arc<dyn Metrics> = opts.metrics.clone().unwrap_or_else(|| Arc::new(NoopMetrics));

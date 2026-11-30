@@ -26,6 +26,9 @@ pub(crate) struct ConnectionOptions {
     pub close_after_idle: Duration,
     pub graceful_shutdown_timeout: Option<Duration>,
     pub max_response_body_bytes: usize,
+    /// Client-side cap on concurrent in-flight streams per connection (X1).
+    /// 0 relies on the peer's SETTINGS_MAX_CONCURRENT_STREAMS only.
+    pub max_concurrent_streams: usize,
 }
 
 /// Default cap on the reply body read into memory (X1).
@@ -54,6 +57,7 @@ pub(crate) struct Connection {
     graceful_shutdown_timeout: Option<Duration>,
     idle_task: Option<tokio::task::JoinHandle<()>>,
     max_response_body_bytes: usize,
+    max_concurrent_streams: usize,
 }
 
 /// Releases an in-flight reservation on every exit path — success, error, and
@@ -130,7 +134,7 @@ impl Connection {
             } else {
                 None
             };
-            Ok(Connection { send_request, state, token_provider: opts.token_provider.clone(), host: opts.host.clone(), driver, graceful_shutdown_timeout: opts.graceful_shutdown_timeout, idle_task, max_response_body_bytes: opts.max_response_body_bytes })
+            Ok(Connection { send_request, state, token_provider: opts.token_provider.clone(), host: opts.host.clone(), driver, graceful_shutdown_timeout: opts.graceful_shutdown_timeout, idle_task, max_response_body_bytes: opts.max_response_body_bytes, max_concurrent_streams: opts.max_concurrent_streams })
         };
 
         match opts.connection_timeout {
@@ -148,6 +152,13 @@ impl Connection {
 
     pub fn in_flight(&self) -> usize {
         self.state.in_flight.load(Ordering::SeqCst)
+    }
+
+    /// Whether this connection can admit another stream under the client-side
+    /// cap (X1). A zero cap defers to the peer's stream limit.
+    pub fn has_stream_capacity(&self) -> bool {
+        self.max_concurrent_streams == 0
+            || self.state.in_flight.load(Ordering::SeqCst) < self.max_concurrent_streams
     }
 
     /// Reset the idle clock (called when the pool hands this connection out).
@@ -255,6 +266,11 @@ impl Connection {
         let _in_flight = {
             let _admit = self.state.admission.lock().unwrap();
             if !self.usable() {
+                return Err(Error::ConnectionNotUsable);
+            }
+            if !self.has_stream_capacity() {
+                // At the client-side stream cap; let the pool use another
+                // connection rather than queueing hidden work (X1).
                 return Err(Error::ConnectionNotUsable);
             }
             self.state.in_flight.fetch_add(1, Ordering::SeqCst);

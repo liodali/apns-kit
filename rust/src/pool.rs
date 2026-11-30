@@ -352,6 +352,7 @@ mod tests {
             close_after_idle,
             graceful_shutdown_timeout: graceful,
             max_response_body_bytes: 1 << 20,
+            max_concurrent_streams: 0,
         })
     }
 
@@ -614,6 +615,33 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(5)).await;
         assert!(!conn.evict_if_idle(Duration::from_millis(1)), "admitted request preserved");
         assert!(conn.usable());
+        conn.end_fake_request();
+        server.stop();
+    }
+
+    /// X1: a connection at its client-side stream cap rejects new admission.
+    #[tokio::test]
+    async fn stream_cap_rejects_admission_when_full() {
+        let server = start_server().await;
+        let addr = server.addr();
+        let opts = ConnectionOptions {
+            host: addr.ip().to_string(),
+            port: addr.port(),
+            tls_config: Arc::new(tls_config),
+            connection_timeout: None,
+            token_provider: None,
+            socket_factory: None,
+            close_after_idle: Duration::ZERO,
+            graceful_shutdown_timeout: None,
+            max_response_body_bytes: 1 << 20,
+            max_concurrent_streams: 1,
+        };
+        let conn = Connection::connect(&opts).await.unwrap();
+        assert!(conn.has_stream_capacity());
+        conn.begin_fake_request();
+        assert!(!conn.has_stream_capacity());
+        let err = conn.request(std::collections::HashMap::new(), None).await.err().expect("expected error");
+        assert!(matches!(err, Error::ConnectionNotUsable));
         conn.end_fake_request();
         server.stop();
     }

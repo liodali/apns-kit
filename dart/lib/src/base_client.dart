@@ -114,6 +114,10 @@ class ApnsHttp2ClientOptions {
   /// Caps the reply body read into memory (X1). Defaults to 1 MiB.
   final int maxResponseBodySize;
 
+  /// Client-side cap on concurrent in-flight streams per connection (X1).
+  /// 0 relies on the peer's stream limit only.
+  final int maxConcurrentStreams;
+
   /// Receives metrics about the client's behavior and performance.
   final ApnsClientMetricsListener? metricsListener;
 
@@ -138,6 +142,7 @@ class ApnsHttp2ClientOptions {
     this.maxQueuedRequests = 0,
     this.acquireTimeout = Duration.zero,
     this.maxResponseBodySize = 1 << 20,
+    this.maxConcurrentStreams = 0,
     this.metricsListener,
     this.logger = const NoopLogger(),
   });
@@ -217,6 +222,7 @@ abstract class ApnsHttp2Client {
       onBadCertificate: options.onBadCertificate,
       allowMissingAlpn: options.allowMissingAlpn,
       maxResponseBodyBytes: options.maxResponseBodySize,
+      maxConcurrentStreams: options.maxConcurrentStreams,
     );
 
     return ApnsConnectionPool(
