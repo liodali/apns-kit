@@ -406,3 +406,41 @@ func TestWaitingAcquisitionClose(t *testing.T) {
 	}
 	s.releaseAll()
 }
+
+// B7: a refused first attempt (known-unprocessed) is retried; the retry stalls,
+// and the ORIGINAL request deadline must still cancel it. If the deadline were
+// reset or dropped after the first attempt, the stalled retry would not be
+// cancelled by the original context.
+func TestRefusedFirstAttemptStalledRetryUsesOriginalDeadline(t *testing.T) {
+	var attempts int32
+	stall := make(chan struct{})
+	defer close(stall)
+	s := startRawH2Server(t, func(t *testing.T, conn net.Conn, connIdx int, fr *http2.Framer, streamID uint32) {
+		n := atomic.AddInt32(&attempts, 1)
+		if n == 1 {
+			// REFUSED_STREAM guarantees the request was not processed; the
+			// client retries on the same (still usable) connection.
+			_ = fr.WriteRSTStream(streamID, http2.ErrCodeRefusedStream)
+			return
+		}
+		// Retry: stall until the test releases (longer than the deadline).
+		<-stall
+	})
+	opts := s.opts(t)
+	opts.ConcurrentConnections = 1
+	c, err := NewClient(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	_, err = c.SendNotification(ctx, testNotification())
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("expected the original deadline to cancel the stalled retry, got %v", err)
+	}
+	if got := atomic.LoadInt32(&attempts); got != 2 {
+		t.Fatalf("expected exactly one refused attempt + one retry, got %d", got)
+	}
+}
