@@ -60,6 +60,23 @@ void main() {
       expect(copy.collapseId, 'c1');
       expect(copy.apnsId, 'id1');
     });
+
+    test('priority: keep, replace, clear, and resulting headers (B6)', () {
+      final base = SimpleApnsPushNotification(
+        token: 'a' * 64, topic: 'com.example.app', payload: '{}',
+        priority: DeliveryPriority.conservePower,
+      );
+      // Omitted priority is kept.
+      expect(base.copyWith(payload: '{}').priority, DeliveryPriority.conservePower);
+      // Supplied priority replaces.
+      expect(base.copyWith(priority: DeliveryPriority.immediate).priority,
+          DeliveryPriority.immediate);
+      // Explicit null clears it and omits the header.
+      final cleared = base.copyWith(priority: null);
+      expect(cleared.priority, isNull);
+      expect(buildNotificationHeaders(cleared).containsKey('apns-priority'), isFalse);
+      expect(buildNotificationHeaders(base)['apns-priority'], '5');
+    });
   });
 
   group('shared options composition (M1)', () {
