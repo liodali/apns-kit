@@ -6,6 +6,7 @@ import (
 	"crypto/x509"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 )
@@ -290,9 +291,15 @@ func (c *Client) SendNotification(ctx context.Context, n *Notification) (*Respon
 		return nil, ErrClientClosed
 	}
 	// Send-boundary validation: mutable fields must not yield an invalid Live
-	// Activity priority (M4).
-	if n.PushType == PushTypeLiveActivity && n.Priority != Immediate && n.Priority != ConservePower {
-		return nil, fmt.Errorf("apnskit: Live Activity notifications must use priority 5 or 10")
+	// Activity. Enforce the full supported invariants — priority and topic suffix
+	// — before network submission (M4, B5).
+	if n.PushType == PushTypeLiveActivity {
+		if n.Priority != Immediate && n.Priority != ConservePower {
+			return nil, fmt.Errorf("apnskit: Live Activity notifications must use priority 5 or 10")
+		}
+		if !strings.HasSuffix(n.Topic, LiveActivityTopicSuffix) {
+			return nil, fmt.Errorf("apnskit: Live Activity topic must end with %q", LiveActivityTopicSuffix)
+		}
 	}
 	start := time.Now()
 	raw, err := c.request(ctx, buildNotificationHeaders(n), []byte(n.Payload), func() {

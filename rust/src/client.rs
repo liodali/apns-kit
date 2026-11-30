@@ -228,11 +228,15 @@ impl Client {
             return Err(Error::ClientClosed);
         }
         // Send-boundary validation: mutable fields must not yield an invalid Live
-        // Activity priority (M4).
+        // Activity. Enforce the full supported invariants — priority and topic
+        // suffix — before network submission (M4, B5).
         if n.push_type == Some(PushType::LiveActivity) {
             let p = n.priority.unwrap_or(DeliveryPriority::Immediate);
             if p != DeliveryPriority::Immediate && p != DeliveryPriority::ConservePower {
                 return Err(Error::InvalidArgument("Live Activity notifications must use priority 5 or 10".into()));
+            }
+            if !n.topic.ends_with(crate::live_activity::LIVE_ACTIVITY_TOPIC_SUFFIX) {
+                return Err(Error::InvalidArgument("Live Activity topic must carry the liveactivity suffix".into()));
             }
         }
         self.metrics.notification_sent(&n.topic);

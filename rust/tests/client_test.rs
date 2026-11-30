@@ -358,3 +358,24 @@ async fn response_body_size_limit() {
     client.close().await;
     e.server.stop();
 }
+
+// B5: the full Live Activity invariants (priority AND topic suffix) are enforced
+// at the send boundary and by the checked conversion, even after mutation.
+#[tokio::test]
+async fn live_activity_send_boundary_full_invariants() {
+    let e = env(false, vec![]).await;
+    let client = Client::new(e.opts()).unwrap();
+    let mut la = LiveActivityNotification::new(device_token(), TOPIC, "{}", DeliveryPriority::Immediate).unwrap();
+
+    la.topic = "com.example.app".into(); // suffix removed
+    assert!(la.to_notification_checked().is_err());
+    assert!(client.send_notification(&la.to_notification()).await.is_err());
+
+    la.topic = live_activity_topic(TOPIC);
+    la.priority = DeliveryPriority::DoNotAwaken; // invalid for Live Activity
+    assert!(la.to_notification_checked().is_err());
+    assert!(client.send_notification(&la.to_notification()).await.is_err());
+
+    client.close().await;
+    e.server.stop();
+}

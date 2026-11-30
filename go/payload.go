@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"reflect"
 )
 
 // InterruptionLevel is the importance and delivery timing of a notification.
@@ -193,9 +194,15 @@ func localizedText(key string, args []string) map[string]any {
 }
 
 // cloneJSONValue recursively snapshots JSON-like collections so a caller mutating
-// the original data after passing it cannot change the payload (M5). Primitives
-// are returned as-is.
+// the original data after passing it cannot change the payload (M5, B4).
+// Supported JSON inputs are maps with string keys, slices, and primitives
+// (string, bool, numeric, nil). Any other map or slice kind is snapshotted
+// reflectively so no mutable alias is silently retained; other values pass
+// through unchanged.
 func cloneJSONValue(v any) any {
+	if v == nil {
+		return nil
+	}
 	switch t := v.(type) {
 	case map[string]any:
 		return cloneJSONMap(t)
@@ -207,9 +214,35 @@ func cloneJSONValue(v any) any {
 		return out
 	case []string:
 		return append([]string(nil), t...)
+	}
+	rv := reflect.ValueOf(v)
+	switch rv.Kind() {
+	case reflect.Map:
+		out := reflect.MakeMapWithSize(rv.Type(), rv.Len())
+		iter := rv.MapRange()
+		for iter.Next() {
+			out.SetMapIndex(iter.Key(), cloneElem(rv.Type().Elem(), iter.Value().Interface()))
+		}
+		return out.Interface()
+	case reflect.Slice:
+		out := reflect.MakeSlice(rv.Type(), rv.Len(), rv.Len())
+		for i := 0; i < rv.Len(); i++ {
+			out.Index(i).Set(cloneElem(rv.Type().Elem(), rv.Index(i).Interface()))
+		}
+		return out.Interface()
 	default:
 		return v
 	}
+}
+
+// cloneElem snapshots a value and adapts it to a collection element type,
+// preserving typed nils.
+func cloneElem(elemType reflect.Type, v any) reflect.Value {
+	cv := cloneJSONValue(v)
+	if cv == nil {
+		return reflect.Zero(elemType)
+	}
+	return reflect.ValueOf(cv)
 }
 
 func cloneJSONMap(m map[string]any) map[string]any {
@@ -256,7 +289,7 @@ func (b *PayloadBuilder) BuildMap() map[string]any {
 		aps["target-content-id"] = b.targetContentID
 	}
 	if b.urlArgs != nil {
-		aps["url-args"] = b.urlArgs
+		aps["url-args"] = cloneJSONValue(b.urlArgs)
 	}
 	if b.interruptionLevel != "" {
 		aps["interruption-level"] = string(b.interruptionLevel)
@@ -277,10 +310,10 @@ func (b *PayloadBuilder) BuildMap() map[string]any {
 		aps["attributes-type"] = b.attributesType
 	}
 	if b.attributes != nil {
-		aps["attributes"] = b.attributes
+		aps["attributes"] = cloneJSONMap(b.attributes)
 	}
 	if b.contentState != nil {
-		aps["content-state"] = b.contentState
+		aps["content-state"] = cloneJSONMap(b.contentState)
 	}
 	if b.inputPushToken {
 		aps["input-push-token"] = 1
@@ -333,20 +366,20 @@ func (b *PayloadBuilder) BuildMap() map[string]any {
 		if b.localizedAlertKey != "" {
 			alert["loc-key"] = b.localizedAlertKey
 			if len(b.localizedAlertArgs) > 0 {
-				alert["loc-args"] = b.localizedAlertArgs
+				alert["loc-args"] = append([]string(nil), b.localizedAlertArgs...)
 			}
 		}
 		if b.localizedAlertTitleKey != "" {
 			alert["title-loc-key"] = b.localizedAlertTitleKey
 			if len(b.localizedAlertTitleArgs) > 0 {
-				alert["title-loc-args"] = b.localizedAlertTitleArgs
+				alert["title-loc-args"] = append([]string(nil), b.localizedAlertTitleArgs...)
 			}
 		}
 	}
 	if b.localizedAlertSubtitleKey != "" {
 		alert["subtitle-loc-key"] = b.localizedAlertSubtitleKey
 		if len(b.localizedAlertSubtitleArgs) > 0 {
-			alert["subtitle-loc-args"] = b.localizedAlertSubtitleArgs
+			alert["subtitle-loc-args"] = append([]string(nil), b.localizedAlertSubtitleArgs...)
 		}
 	}
 	if b.launchImage != "" {
@@ -364,7 +397,7 @@ func (b *PayloadBuilder) BuildMap() map[string]any {
 
 	payload := map[string]any{"aps": aps}
 	for k, v := range b.custom {
-		payload[k] = v
+		payload[k] = cloneJSONValue(v)
 	}
 	return payload
 }

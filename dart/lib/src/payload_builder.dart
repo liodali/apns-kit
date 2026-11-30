@@ -3,6 +3,8 @@ library;
 
 import 'dart:convert';
 
+import 'json_snapshot.dart';
+
 /// The importance and delivery timing of a notification.
 enum InterruptionLevel {
   passive('passive'),
@@ -32,25 +34,6 @@ Map<String, Object?> _localizedText(String locKey, List<String>? locArgs) => {
       'loc-key': locKey,
       if (locArgs != null && locArgs.isNotEmpty) 'loc-args': List.of(locArgs),
     };
-
-/// Recursively snapshots JSON-like collections so a caller mutating the original
-/// data after passing it cannot change the payload (M5). Primitives are returned
-/// as-is; maps and lists are copied including nested collections.
-Object? _snapshotValue(Object? value) {
-  if (value is Map) {
-    return {
-      for (final entry in value.entries) '${entry.key}': _snapshotValue(entry.value),
-    };
-  }
-  if (value is List) {
-    return value.map(_snapshotValue).toList();
-  }
-  return value;
-}
-
-Map<String, Object?>? _snapshotMap(Map<String, Object?>? map) => map == null
-    ? null
-    : {for (final entry in map.entries) entry.key: _snapshotValue(entry.value)};
 
 /// Builds APNs notification payloads: the `aps` dictionary with Apple's keys,
 /// plus custom top-level properties.
@@ -272,7 +255,7 @@ class ApnsPayloadBuilder {
       throw ArgumentError.value(key, 'key', 'Custom property key must not be aps');
     }
     // Snapshot so later caller mutation cannot change the payload (M5).
-    _customProperties[key] = _snapshotValue(value);
+    _customProperties[key] = snapshotJsonValue(value);
     return this;
   }
 
@@ -285,13 +268,13 @@ class ApnsPayloadBuilder {
 
   /// Sets the attributes of a push-to-start Live Activity.
   ApnsPayloadBuilder setAttributes(Map<String, Object?>? attributes) {
-    _attributes = _snapshotMap(attributes);
+    _attributes = snapshotJsonMap(attributes);
     return this;
   }
 
   /// Sets the content state of a Live Activity.
   ApnsPayloadBuilder setContentState(Map<String, Object?>? contentState) {
-    _contentState = _snapshotMap(contentState);
+    _contentState = snapshotJsonMap(contentState);
     return this;
   }
 

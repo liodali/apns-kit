@@ -5,6 +5,7 @@ library;
 import 'dart:convert';
 
 import 'notification.dart';
+import 'json_snapshot.dart';
 import 'payload_builder.dart';
 
 export 'payload_builder.dart' show LiveActivityEvent;
@@ -44,6 +45,14 @@ class LiveActivityAlertText {
       'loc-key': _locKey,
       if (_locArgs != null && _locArgs.isNotEmpty) 'loc-args': List.of(_locArgs),
     };
+  }
+
+  /// Returns a copy with snapshotted localized arguments so mutating the
+  /// caller's list after construction cannot change the payload (B4). The const
+  /// constructors keep their compile-time usability; the builder snapshots here.
+  LiveActivityAlertText snapshotted() {
+    if (_literal != null) return LiveActivityAlertText.literal(_literal);
+    return LiveActivityAlertText.localized(_locKey!, List.of(_locArgs ?? const []));
   }
 }
 
@@ -143,7 +152,7 @@ class LiveActivityPayloadBuilder {
   /// Sets the content state. It must match your `ActivityAttributes.ContentState`
   /// type, encoded with the default `JSONDecoder` strategies.
   LiveActivityPayloadBuilder setContentState(Map<String, Object?>? contentState) {
-    _contentState = contentState;
+    _contentState = snapshotJsonMap(contentState);
     return this;
   }
 
@@ -180,19 +189,19 @@ class LiveActivityPayloadBuilder {
     LiveActivityAlertText? body,
     String? sound,
   }) {
-    _alertTitle = title;
-    _alertBody = body;
+    _alertTitle = title?.snapshotted();
+    _alertBody = body?.snapshotted();
     _alertSound = sound;
     return this;
   }
 
   LiveActivityPayloadBuilder setAlertTitle(LiveActivityAlertText? title) {
-    _alertTitle = title;
+    _alertTitle = title?.snapshotted();
     return this;
   }
 
   LiveActivityPayloadBuilder setAlertBody(LiveActivityAlertText? body) {
-    _alertBody = body;
+    _alertBody = body?.snapshotted();
     return this;
   }
 
@@ -210,7 +219,7 @@ class LiveActivityPayloadBuilder {
 
   /// For `start` events: the static attributes of the new Live Activity.
   LiveActivityPayloadBuilder setAttributes(Map<String, Object?>? attributes) {
-    _attributes = attributes;
+    _attributes = snapshotJsonMap(attributes);
     return this;
   }
 
@@ -234,7 +243,7 @@ class LiveActivityPayloadBuilder {
     if (key == 'aps') {
       throw ArgumentError.value(key, 'key', 'Custom property key must not be aps');
     }
-    _customProperties[key] = value;
+    _customProperties[key] = snapshotJsonValue(value);
     return this;
   }
 
@@ -289,14 +298,14 @@ class LiveActivityPayloadBuilder {
       'event': event.headerValue,
     };
 
-    if (_contentState != null) aps['content-state'] = _contentState;
+    if (_contentState != null) aps['content-state'] = snapshotJsonMap(_contentState);
     if (_staleDate != null) aps['stale-date'] = _epochSeconds(_staleDate!);
     if (_dismissalDate != null) aps['dismissal-date'] = _epochSeconds(_dismissalDate!);
     if (_relevanceScore != null) aps['relevance-score'] = _relevanceScore;
     if (_inputPushToken) aps['input-push-token'] = 1;
     if (_inputPushChannel != null) aps['input-push-channel'] = _inputPushChannel;
     if (_attributesType != null) aps['attributes-type'] = _attributesType;
-    if (_attributes != null) aps['attributes'] = _attributes;
+    if (_attributes != null) aps['attributes'] = snapshotJsonMap(_attributes);
 
     if (hasAlert || _alertSound != null) {
       final alert = <String, Object?>{};
@@ -306,7 +315,11 @@ class LiveActivityPayloadBuilder {
       aps['alert'] = alert;
     }
 
-    return {'aps': aps, ..._customProperties};
+    return {
+      'aps': aps,
+      for (final entry in _customProperties.entries)
+        entry.key: snapshotJsonValue(entry.value),
+    };
   }
 }
 

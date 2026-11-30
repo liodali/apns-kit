@@ -33,7 +33,7 @@ func Literal(s string) AlertText { return AlertText{literal: s} }
 
 // Localized returns localized alert text.
 func Localized(key string, args ...string) AlertText {
-	return AlertText{locKey: key, locArgs: args, isLoc: true}
+	return AlertText{locKey: key, locArgs: append([]string(nil), args...), isLoc: true}
 }
 
 func (a AlertText) toJSON() any {
@@ -42,7 +42,7 @@ func (a AlertText) toJSON() any {
 	}
 	m := map[string]any{"loc-key": a.locKey}
 	if len(a.locArgs) > 0 {
-		m["loc-args"] = a.locArgs
+		m["loc-args"] = append([]string(nil), a.locArgs...)
 	}
 	return m
 }
@@ -77,7 +77,11 @@ func NewLiveActivityNotification(token, bundleID, payload string, priority Deliv
 	}, nil
 }
 
-// ToNotification converts to a generic Notification for sending.
+// ToNotification converts to a generic Notification for sending. This is a
+// low-level escape hatch: it does NOT re-validate the Live Activity invariants,
+// so mutated fields can produce an invalid notification. The send path enforces
+// priority and topic regardless; use ToNotificationChecked to validate at
+// conversion time (B5).
 func (n *LiveActivityNotification) ToNotification() *Notification {
 	return &Notification{
 		Token:      n.Token,
@@ -89,6 +93,16 @@ func (n *LiveActivityNotification) ToNotification() *Notification {
 		CollapseID: n.CollapseID,
 		ApnsID:     n.ApnsID,
 	}
+}
+
+// ToNotificationChecked validates the Live Activity invariants (priority and
+// topic suffix) before converting (B5). Use it when fields may have been mutated
+// after construction.
+func (n *LiveActivityNotification) ToNotificationChecked() (*Notification, error) {
+	if err := n.Validate(); err != nil {
+		return nil, err
+	}
+	return n.ToNotification(), nil
 }
 
 // Validate checks the Live Activity invariants that publicly mutable fields could
@@ -139,7 +153,7 @@ func (b *LiveActivityPayloadBuilder) SetTimestamp(t time.Time) *LiveActivityPayl
 	return b
 }
 func (b *LiveActivityPayloadBuilder) SetContentState(v map[string]any) *LiveActivityPayloadBuilder {
-	b.contentState = v
+	b.contentState = cloneJSONMap(v)
 	return b
 }
 func (b *LiveActivityPayloadBuilder) SetStaleDate(t time.Time) *LiveActivityPayloadBuilder {
@@ -182,7 +196,7 @@ func (b *LiveActivityPayloadBuilder) SetAttributesType(v string) *LiveActivityPa
 	return b
 }
 func (b *LiveActivityPayloadBuilder) SetAttributes(v map[string]any) *LiveActivityPayloadBuilder {
-	b.attributes = v
+	b.attributes = cloneJSONMap(v)
 	return b
 }
 func (b *LiveActivityPayloadBuilder) SetInputPushToken(v bool) *LiveActivityPayloadBuilder {
@@ -197,7 +211,7 @@ func (b *LiveActivityPayloadBuilder) AddCustomProperty(key string, value any) (*
 	if key == "aps" {
 		return nil, fmt.Errorf("apnskit: custom property key must not be aps")
 	}
-	b.custom[key] = value
+	b.custom[key] = cloneJSONValue(value)
 	return b, nil
 }
 
@@ -242,7 +256,7 @@ func (b *LiveActivityPayloadBuilder) BuildMap() (map[string]any, error) {
 	}
 	aps := map[string]any{"timestamp": ts, "event": string(b.event)}
 	if b.contentState != nil {
-		aps["content-state"] = b.contentState
+		aps["content-state"] = cloneJSONMap(b.contentState)
 	}
 	if b.staleDate != nil {
 		aps["stale-date"] = *b.staleDate
@@ -263,7 +277,7 @@ func (b *LiveActivityPayloadBuilder) BuildMap() (map[string]any, error) {
 		aps["attributes-type"] = b.attributesType
 	}
 	if b.attributes != nil {
-		aps["attributes"] = b.attributes
+		aps["attributes"] = cloneJSONMap(b.attributes)
 	}
 	if hasAlert || b.alertSound != "" {
 		alert := map[string]any{}
@@ -281,7 +295,7 @@ func (b *LiveActivityPayloadBuilder) BuildMap() (map[string]any, error) {
 
 	payload := map[string]any{"aps": aps}
 	for k, v := range b.custom {
-		payload[k] = v
+		payload[k] = cloneJSONValue(v)
 	}
 	return payload, nil
 }

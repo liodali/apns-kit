@@ -84,4 +84,42 @@ void main() {
       await server.stop();
     });
   });
+
+  group('Live Activity builder ownership (B4)', () {
+    test('snapshots content-state, attributes, custom, and localized args', () {
+      final cs = {'score': 1};
+      final attrs = {'team': 'A'};
+      final custom = {'x': {'y': 1}};
+      final args = ['arg1'];
+      final b = LiveActivityPayloadBuilder()
+        ..setEvent(LiveActivityEvent.start)
+        ..setAttributesType('T')
+        ..setAttributes(attrs)
+        ..setContentState(cs)
+        ..setAlertTitle(const LiveActivityAlertText.literal('title'))
+        ..setAlertBody(LiveActivityAlertText.localized('key', args))
+        ..addCustomProperty('custom', custom);
+      cs['score'] = 999;
+      attrs['team'] = 'B';
+      (custom['x'] as Map)['y'] = 999;
+      args[0] = 'changed';
+      final m = b.buildPayloadMap();
+      final aps = m['aps'] as Map;
+      expect((aps['content-state'] as Map)['score'], 1);
+      expect((aps['attributes'] as Map)['team'], 'A');
+      expect(((m['custom'] as Map)['x'] as Map)['y'], 1);
+      final body = (aps['alert'] as Map)['body'] as Map;
+      expect((body['loc-args'] as List)[0], 'arg1');
+    });
+
+    test('build maps are independent snapshots', () {
+      final b = LiveActivityPayloadBuilder()
+        ..setEvent(LiveActivityEvent.update)
+        ..setContentState({'score': 1});
+      final m1 = b.buildPayloadMap();
+      ((m1['aps'] as Map)['content-state'] as Map)['score'] = 999;
+      final m2 = b.buildPayloadMap();
+      expect(((m2['aps'] as Map)['content-state'] as Map)['score'], 1);
+    });
+  });
 }

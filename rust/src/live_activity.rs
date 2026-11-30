@@ -78,7 +78,11 @@ impl LiveActivityNotification {
         })
     }
 
-    /// Converts to a generic Notification for sending.
+    /// Converts to a generic Notification for sending. This is a low-level
+    /// escape hatch: it does NOT re-validate the Live Activity invariants, so
+    /// mutated fields can produce an invalid notification. The send path enforces
+    /// priority and topic regardless; use [`Self::to_notification_checked`] to
+    /// validate at conversion time (B5).
     pub fn to_notification(&self) -> Notification {
         Notification {
             token: self.token.clone(),
@@ -90,6 +94,14 @@ impl LiveActivityNotification {
             collapse_id: self.collapse_id.clone(),
             apns_id: self.apns_id.clone(),
         }
+    }
+
+    /// Validates the Live Activity invariants (priority and topic suffix) before
+    /// converting (B5). Use it when fields may have been mutated after
+    /// construction.
+    pub fn to_notification_checked(&self) -> Result<Notification> {
+        self.validate()?;
+        Ok(self.to_notification())
     }
 
     /// Checks the invariants public fields could break after construction (M4):
