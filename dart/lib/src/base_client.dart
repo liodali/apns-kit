@@ -275,6 +275,15 @@ abstract class ApnsHttp2Client {
             metricsListener.handleRequestCancelled(error.deliveryUnknown);
             rethrow;
           }
+          if (error is ConnectionSaturatedError) {
+            // Healthy connection at its stream cap (B2): re-acquire so the pool
+            // can wait for capacity or use another connection. Does not consume
+            // the unprocessed-retry budget, mark the connection dead, or replay
+            // the request; bounded by cancellation and the acquisition deadline.
+            if (cancellation?.isCancelled ?? false) rethrow;
+            attempt--;
+            continue;
+          }
           final unprocessed =
               error is RefusedStreamError || error is ConnectionNotUsableError;
           if (unprocessed &&

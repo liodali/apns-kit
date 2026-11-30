@@ -246,6 +246,7 @@ class ApnsConnectionPool {
 
         _connections.add(connection);
         connection.onClose(() => _removeConnection(connection));
+        connection.onCapacityReleased = _serveWaiters;
         _metricsListener.handleConnectionAdded();
         _logger.debug('Created APNs connection.');
         _serveWaiters();
@@ -279,6 +280,7 @@ class ApnsConnectionPool {
     ApnsConnection? best;
     for (final connection in _connections) {
       if (connection.isUsable &&
+          connection.hasStreamCapacity &&
           (best == null || connection.inFlight < best.inFlight)) {
         best = connection;
       }

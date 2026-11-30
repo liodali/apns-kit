@@ -101,6 +101,10 @@ class ApnsConnection {
   final Completer<void> _closedCompleter = Completer<void>();
   final List<void Function()> _closeListeners = [];
 
+  /// Set by the pool to wake capacity waiters whenever a stream reservation is
+  /// released (B2).
+  void Function()? onCapacityReleased;
+
   ApnsConnection._(this._socket, this._transport, this._options) {
     _socket.done.then((_) => _handleClosed()).catchError((Object _) => _handleClosed());
     _armIdleTimer();
@@ -225,6 +229,12 @@ class ApnsConnection {
   /// waiting for a reply.
   int get inFlight => _inFlightCount;
 
+  /// Whether the connection can admit another stream under the client-side cap
+  /// (B2). A zero cap defers to the peer's stream limit.
+  bool get hasStreamCapacity =>
+      _options.maxConcurrentStreams <= 0 ||
+      _inFlightCount < _options.maxConcurrentStreams;
+
   /// Registers a listener that is called once when the connection has closed.
   void onClose(void Function() listener) {
     if (_closed) {
@@ -253,7 +263,8 @@ class ApnsConnection {
     // connection rather than queueing hidden work.
     if (_options.maxConcurrentStreams > 0 &&
         _inFlightCount >= _options.maxConcurrentStreams) {
-      return Future.error(ConnectionNotUsableError());
+      // Healthy but full (B2): distinct from a dead connection.
+      return Future.error(ConnectionSaturatedError());
     }
 
     final tokenProvider = _options.tokenProvider;
@@ -280,6 +291,7 @@ class ApnsConnection {
       unregisterCancel?.call();
       _inFlightCount--;
       _armIdleTimer();
+      onCapacityReleased?.call();
       complete();
     }
 
@@ -344,7 +356,8 @@ class ApnsConnection {
       }
     };
 
-    stream.incomingMessages.listen(
+    StreamSubscription? sub;
+    sub = stream.incomingMessages.listen(
       (message) {
         if (message is HeadersStreamMessage) {
           if (responseHeaders == null) {
@@ -357,6 +370,10 @@ class ApnsConnection {
         } else if (message is DataStreamMessage) {
           responseBytes += message.bytes.length;
           if (responseBytes > _options.maxResponseBodyBytes) {
+            // B3: stop consuming and reset only this stream; keep the shared
+            // connection usable. settle() runs exactly once.
+            sub?.cancel();
+            stream.terminate();
             settle(() => completer.completeError(ResponseTooLargeError()));
             return;
           }

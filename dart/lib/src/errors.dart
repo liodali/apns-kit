@@ -100,6 +100,14 @@ class ConnectionNotUsableError extends ApnsError {
       : super('Connection is closing and can no longer send notifications.');
 }
 
+/// A healthy connection that is at its client-side concurrent-stream cap (B2).
+/// Distinct from [ConnectionNotUsableError]: the pool should wait for capacity
+/// or use another connection, not treat it as dead or replay the request.
+class ConnectionSaturatedError extends ApnsError {
+  ConnectionSaturatedError()
+      : super('Connection is at its concurrent-stream capacity.');
+}
+
 /// Raised when APNs rejects a channel management request. Handling depends on
 /// the status: 400/403/404/405/410/413 rejections are permanent for the
 /// unchanged request (fix the request or credentials first); 429 means

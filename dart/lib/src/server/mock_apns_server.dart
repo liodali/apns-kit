@@ -57,6 +57,12 @@ class MockApnsServer {
   /// exercising cancellation and stalled-response behavior in tests.
   final Duration responseDelay;
 
+  /// Test hook: when set, takes full control of each request's response stream
+  /// instead of the normal handler path. Used to exercise raw transport behavior
+  /// such as oversized replies that keep streaming without END_STREAM (B3).
+  final void Function(ServerTransportStream stream,
+      Map<String, String> requestHeaders, Uint8List payload)? rawResponder;
+
   SecureServerSocket? _serverSocket;
   final List<SecureSocket> _sockets = [];
   final List<ServerTransportConnection> _connections = [];
@@ -70,6 +76,7 @@ class MockApnsServer {
     this.clientCaPem = const [],
     this.logger = const NoopLogger(),
     this.responseDelay = Duration.zero,
+    this.rawResponder,
   });
 
   /// The port the server is listening on, or `null` before [start].
@@ -188,6 +195,11 @@ class MockApnsServer {
     final requestHeaders = headers!;
     final payload = chunks.takeBytes();
     final path = requestHeaders[':path'] ?? '';
+
+    if (rawResponder != null) {
+      rawResponder!(stream, requestHeaders, payload);
+      return;
+    }
 
     try {
       if (path.startsWith('/1/apps/') &&
