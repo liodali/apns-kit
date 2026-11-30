@@ -63,6 +63,12 @@ class AcquireTimeoutError extends ApnsError {
             'connection from the pool.');
 }
 
+/// Raised when a reply body exceeds `maxResponseBodySize` (X1).
+class ResponseTooLargeError extends ApnsError {
+  ResponseTooLargeError()
+      : super('Response body exceeds the configured size limit.');
+}
+
 /// Raised when a connection could not be established within the configured
 /// connection timeout.
 class ConnectionTimeoutError extends ApnsError {

@@ -91,6 +91,19 @@ impl LiveActivityNotification {
             apns_id: self.apns_id.clone(),
         }
     }
+
+    /// Checks the invariants public fields could break after construction (M4):
+    /// priority 5 or 10 and the Live Activity topic suffix. The send path also
+    /// enforces priority.
+    pub fn validate(&self) -> Result<()> {
+        if self.priority != DeliveryPriority::Immediate && self.priority != DeliveryPriority::ConservePower {
+            return Err(Error::InvalidArgument("Live Activity notifications must use priority 5 or 10".into()));
+        }
+        if !self.topic.ends_with(LIVE_ACTIVITY_TOPIC_SUFFIX) {
+            return Err(Error::InvalidArgument("Live Activity topic must carry the liveactivity suffix".into()));
+        }
+        Ok(())
+    }
 }
 
 /// Builds ActivityKit payloads that start, update or end Live Activities,

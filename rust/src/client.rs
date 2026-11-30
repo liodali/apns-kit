@@ -12,7 +12,7 @@ use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::{ClientConfig, RootCertStore};
 
 use crate::auth::{SigningKey, TokenProvider};
-use crate::connection::ConnectionOptions;
+use crate::connection::{ConnectionOptions, DEFAULT_MAX_RESPONSE_BODY_SIZE};
 use crate::constants::*;
 use crate::error::{Error, Result};
 use crate::metrics::{Metrics, NoopMetrics};
@@ -75,6 +75,8 @@ pub struct ClientOptions {
     /// Bounds how long an acquisition waits for a connection (X1). `None` means
     /// no deadline; on expiry acquisition returns [`Error::AcquireTimeout`].
     pub acquire_timeout: Option<Duration>,
+    /// Caps the reply body read into memory (X1). `None` uses the 1 MiB default.
+    pub max_response_body_size: Option<usize>,
     /// Receives client metrics (X4). `None` discards them.
     pub metrics: Option<Arc<dyn Metrics>>,
 }
@@ -133,6 +135,7 @@ impl Client {
             socket_factory: opts.socket_factory.clone(),
             close_after_idle,
             graceful_shutdown_timeout: opts.graceful_shutdown_timeout,
+            max_response_body_bytes: opts.max_response_body_size.unwrap_or(DEFAULT_MAX_RESPONSE_BODY_SIZE),
         });
 
         let metrics: Arc<dyn Metrics> = opts.metrics.clone().unwrap_or_else(|| Arc::new(NoopMetrics));
@@ -208,6 +211,14 @@ impl Client {
     pub async fn send_notification(&self, n: &Notification) -> Result<Response> {
         if self.is_closed() {
             return Err(Error::ClientClosed);
+        }
+        // Send-boundary validation: mutable fields must not yield an invalid Live
+        // Activity priority (M4).
+        if n.push_type == Some(PushType::LiveActivity) {
+            let p = n.priority.unwrap_or(DeliveryPriority::Immediate);
+            if p != DeliveryPriority::Immediate && p != DeliveryPriority::ConservePower {
+                return Err(Error::InvalidArgument("Live Activity notifications must use priority 5 or 10".into()));
+            }
         }
         self.metrics.notification_sent(&n.topic);
         let start = std::time::Instant::now();

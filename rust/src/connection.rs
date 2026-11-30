@@ -25,7 +25,11 @@ pub(crate) struct ConnectionOptions {
     pub socket_factory: Option<crate::client::SocketFactory>,
     pub close_after_idle: Duration,
     pub graceful_shutdown_timeout: Option<Duration>,
+    pub max_response_body_bytes: usize,
 }
+
+/// Default cap on the reply body read into memory (X1).
+pub const DEFAULT_MAX_RESPONSE_BODY_SIZE: usize = 1 << 20;
 
 struct ConnState {
     in_flight: AtomicUsize,
@@ -49,6 +53,7 @@ pub(crate) struct Connection {
     driver: Arc<tokio::task::JoinHandle<()>>,
     graceful_shutdown_timeout: Option<Duration>,
     idle_task: Option<tokio::task::JoinHandle<()>>,
+    max_response_body_bytes: usize,
 }
 
 /// Releases an in-flight reservation on every exit path — success, error, and
@@ -125,7 +130,7 @@ impl Connection {
             } else {
                 None
             };
-            Ok(Connection { send_request, state, token_provider: opts.token_provider.clone(), host: opts.host.clone(), driver, graceful_shutdown_timeout: opts.graceful_shutdown_timeout, idle_task })
+            Ok(Connection { send_request, state, token_provider: opts.token_provider.clone(), host: opts.host.clone(), driver, graceful_shutdown_timeout: opts.graceful_shutdown_timeout, idle_task, max_response_body_bytes: opts.max_response_body_bytes })
         };
 
         match opts.connection_timeout {
@@ -322,10 +327,14 @@ impl Connection {
         let response = resp_fut.await.map_err(map_submitted_error)?;
         let (head, mut recv) = response.into_parts();
         let mut body = Vec::new();
+        let limit = self.max_response_body_bytes;
         while let Some(chunk) = recv.data().await {
             // Headers were received, so the request was processed; only the
             // reply body is missing.
             let chunk = chunk.map_err(|_| Error::StreamClosed)?;
+            if body.len() + chunk.len() > limit {
+                return Err(Error::ResponseTooLarge);
+            }
             body.extend_from_slice(&chunk);
             let _ = recv.flow_control().release_capacity(chunk.len());
         }

@@ -41,6 +41,8 @@ pub enum Error {
     /// An acquisition waited longer than `acquire_timeout` for a connection;
     /// the request was not submitted (X1).
     AcquireTimeout(u64),
+    /// A reply body exceeded `max_response_body_size` (X1).
+    ResponseTooLarge,
     /// APNs rejected a channel management request. Handling depends on the
     /// status: 400/403/404/405/410/413 rejections are permanent for the
     /// unchanged request (fix the request or credentials first); 429 means
@@ -76,6 +78,7 @@ impl fmt::Display for Error {
             Error::ConnectionTimeout(ms) => write!(f, "timed out after {ms} ms connecting to APNs"),
             Error::Overload => write!(f, "too many queued requests; the client is overloaded"),
             Error::AcquireTimeout(ms) => write!(f, "timed out after {ms} ms waiting for a connection"),
+            Error::ResponseTooLarge => write!(f, "response body exceeds the configured size limit"),
             Error::ChannelManagement { status_code, reason, .. } => {
                 write!(f, "channel management rejected with status {status_code}")?;
                 if let Some(r) = reason {

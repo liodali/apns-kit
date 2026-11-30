@@ -48,6 +48,9 @@ class ApnsConnectionOptions {
   /// explicit non-`h2` protocol (for example `http/1.1`) is always rejected.
   final bool allowMissingAlpn;
 
+  /// Caps the reply body read into memory (X1). Defaults to 1 MiB.
+  final int maxResponseBodyBytes;
+
   ApnsConnectionOptions({
     required this.host,
     required this.port,
@@ -60,6 +63,7 @@ class ApnsConnectionOptions {
     this.logger = const NoopLogger(),
     this.onBadCertificate,
     this.allowMissingAlpn = true,
+    this.maxResponseBodyBytes = 1 << 20,
   });
 }
 
@@ -295,6 +299,7 @@ class ApnsConnection {
 
     Map<String, String>? responseHeaders;
     final chunks = BytesBuilder(copy: false);
+    var responseBytes = 0;
 
     void finish() {
       if (responseHeaders == null || completer.isCompleted) return;
@@ -339,6 +344,11 @@ class ApnsConnection {
           }
           if (message.endStream) finish();
         } else if (message is DataStreamMessage) {
+          responseBytes += message.bytes.length;
+          if (responseBytes > _options.maxResponseBodyBytes) {
+            settle(() => completer.completeError(ResponseTooLargeError()));
+            return;
+          }
           chunks.add(message.bytes);
           if (message.endStream) finish();
         }

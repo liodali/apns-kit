@@ -351,6 +351,7 @@ mod tests {
             socket_factory: None,
             close_after_idle,
             graceful_shutdown_timeout: graceful,
+            max_response_body_bytes: 1 << 20,
         })
     }
 

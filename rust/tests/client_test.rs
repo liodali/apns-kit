@@ -329,3 +329,32 @@ async fn metrics_report_lifecycle_and_sends() {
     assert_eq!(metrics.removed.load(Ordering::SeqCst), 1);
     e.server.stop();
 }
+
+// M4: validation catches invariants broken by mutating public fields.
+#[test]
+fn live_activity_validate_rejects_mutation() {
+    let mut la = LiveActivityNotification::new("tok", "com.example.app", "{}", DeliveryPriority::Immediate).unwrap();
+    assert!(la.validate().is_ok());
+    la.priority = DeliveryPriority::DoNotAwaken; // invalid for Live Activity
+    assert!(la.validate().is_err());
+    la.priority = DeliveryPriority::Immediate;
+    la.topic = "com.example.app".into(); // suffix removed
+    assert!(la.validate().is_err());
+}
+
+// X1: a reply body exceeding max_response_body_size is rejected.
+#[tokio::test]
+async fn response_body_size_limit() {
+    let e = env(false, vec![]).await;
+    let mut opts = e.opts();
+    opts.max_response_body_size = Some(5);
+    let client = Client::new(opts).unwrap();
+    let err = client.send_notification(&Notification {
+        token: unregistered_token(), topic: TOPIC.into(), push_type: Some(PushType::Alert),
+        payload: PayloadBuilder::new().alert_body("hi").build(),
+        ..Default::default()
+    }).await.unwrap_err();
+    assert!(matches!(err, Error::ResponseTooLarge), "got {err:?}");
+    client.close().await;
+    e.server.stop();
+}

@@ -33,6 +33,25 @@ Map<String, Object?> _localizedText(String locKey, List<String>? locArgs) => {
       if (locArgs != null && locArgs.isNotEmpty) 'loc-args': List.of(locArgs),
     };
 
+/// Recursively snapshots JSON-like collections so a caller mutating the original
+/// data after passing it cannot change the payload (M5). Primitives are returned
+/// as-is; maps and lists are copied including nested collections.
+Object? _snapshotValue(Object? value) {
+  if (value is Map) {
+    return {
+      for (final entry in value.entries) '${entry.key}': _snapshotValue(entry.value),
+    };
+  }
+  if (value is List) {
+    return value.map(_snapshotValue).toList();
+  }
+  return value;
+}
+
+Map<String, Object?>? _snapshotMap(Map<String, Object?>? map) => map == null
+    ? null
+    : {for (final entry in map.entries) entry.key: _snapshotValue(entry.value)};
+
 /// Builds APNs notification payloads: the `aps` dictionary with Apple's keys,
 /// plus custom top-level properties.
 ///
@@ -247,7 +266,8 @@ class ApnsPayloadBuilder {
     if (key == _apsKey) {
       throw ArgumentError.value(key, 'key', 'Custom property key must not be aps');
     }
-    _customProperties[key] = value;
+    // Snapshot so later caller mutation cannot change the payload (M5).
+    _customProperties[key] = _snapshotValue(value);
     return this;
   }
 
@@ -260,13 +280,13 @@ class ApnsPayloadBuilder {
 
   /// Sets the attributes of a push-to-start Live Activity.
   ApnsPayloadBuilder setAttributes(Map<String, Object?>? attributes) {
-    _attributes = attributes;
+    _attributes = _snapshotMap(attributes);
     return this;
   }
 
   /// Sets the content state of a Live Activity.
   ApnsPayloadBuilder setContentState(Map<String, Object?>? contentState) {
-    _contentState = contentState;
+    _contentState = _snapshotMap(contentState);
     return this;
   }
 

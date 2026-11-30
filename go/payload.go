@@ -155,10 +155,19 @@ func (b *PayloadBuilder) SetRelevanceScore(v float64) (*PayloadBuilder, error) {
 
 // SetFilterCriteria sets the filter-criteria key (Focus filtering).
 func (b *PayloadBuilder) SetFilterCriteria(v string) *PayloadBuilder { b.filterCriteria = v; return b }
-func (b *PayloadBuilder) SetURLArguments(v ...string) *PayloadBuilder { b.urlArgs = v; return b }
+func (b *PayloadBuilder) SetURLArguments(v ...string) *PayloadBuilder {
+	b.urlArgs = append([]string(nil), v...)
+	return b
+}
 func (b *PayloadBuilder) SetAttributesType(v string) *PayloadBuilder  { b.attributesType = v; return b }
-func (b *PayloadBuilder) SetAttributes(v map[string]any) *PayloadBuilder { b.attributes = v; return b }
-func (b *PayloadBuilder) SetContentState(v map[string]any) *PayloadBuilder { b.contentState = v; return b }
+func (b *PayloadBuilder) SetAttributes(v map[string]any) *PayloadBuilder {
+	b.attributes = cloneJSONMap(v)
+	return b
+}
+func (b *PayloadBuilder) SetContentState(v map[string]any) *PayloadBuilder {
+	b.contentState = cloneJSONMap(v)
+	return b
+}
 func (b *PayloadBuilder) SetInputPushToken(v bool) *PayloadBuilder    { b.inputPushToken = v; return b }
 func (b *PayloadBuilder) SetInputPushChannel(v string) *PayloadBuilder { b.inputPushChannel = v; return b }
 func (b *PayloadBuilder) SetEvent(v LiveActivityEvent) *PayloadBuilder { b.event = v; return b }
@@ -171,16 +180,47 @@ func (b *PayloadBuilder) AddCustomProperty(key string, value any) (*PayloadBuild
 	if key == "aps" {
 		return nil, fmt.Errorf("apnskit: custom property key must not be aps")
 	}
-	b.custom[key] = value
+	b.custom[key] = cloneJSONValue(value)
 	return b, nil
 }
 
 func localizedText(key string, args []string) map[string]any {
 	m := map[string]any{"loc-key": key}
 	if len(args) > 0 {
-		m["loc-args"] = args
+		m["loc-args"] = append([]string(nil), args...)
 	}
 	return m
+}
+
+// cloneJSONValue recursively snapshots JSON-like collections so a caller mutating
+// the original data after passing it cannot change the payload (M5). Primitives
+// are returned as-is.
+func cloneJSONValue(v any) any {
+	switch t := v.(type) {
+	case map[string]any:
+		return cloneJSONMap(t)
+	case []any:
+		out := make([]any, len(t))
+		for i, val := range t {
+			out[i] = cloneJSONValue(val)
+		}
+		return out
+	case []string:
+		return append([]string(nil), t...)
+	default:
+		return v
+	}
+}
+
+func cloneJSONMap(m map[string]any) map[string]any {
+	if m == nil {
+		return nil
+	}
+	out := make(map[string]any, len(m))
+	for k, v := range m {
+		out[k] = cloneJSONValue(v)
+	}
+	return out
 }
 
 // BuildMap builds the payload as a map.

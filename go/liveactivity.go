@@ -91,6 +91,19 @@ func (n *LiveActivityNotification) ToNotification() *Notification {
 	}
 }
 
+// Validate checks the Live Activity invariants that publicly mutable fields could
+// otherwise break after construction (M4): priority must be 5 or 10 and the topic
+// must carry the Live Activity suffix. The send path also enforces priority.
+func (n *LiveActivityNotification) Validate() error {
+	if n.Priority != Immediate && n.Priority != ConservePower {
+		return fmt.Errorf("apnskit: Live Activity notifications must use priority 5 or 10")
+	}
+	if !strings.HasSuffix(n.Topic, LiveActivityTopicSuffix) {
+		return fmt.Errorf("apnskit: Live Activity topic must end with %q", LiveActivityTopicSuffix)
+	}
+	return nil
+}
+
 // LiveActivityPayloadBuilder builds ActivityKit payloads that start, update or
 // end Live Activities, enforcing Apple's rules. Build returns an error if the
 // payload breaks a rule.

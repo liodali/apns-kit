@@ -30,6 +30,8 @@ var (
 	// ErrOverload reports that the acquisition queue is full (MaxQueuedRequests).
 	// The request was not submitted; back off and retry later.
 	ErrOverload = errors.New("apnskit: too many queued requests; the client is overloaded")
+	// ErrResponseTooLarge reports a reply body exceeding MaxResponseBodySize (X1).
+	ErrResponseTooLarge = errors.New("apnskit: response body exceeds the configured size limit")
 )
 
 // ConnectionTimeoutError is returned when a connection is not established in time.

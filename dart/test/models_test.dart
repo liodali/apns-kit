@@ -1,0 +1,87 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:apns_kit/apns_kit.dart';
+import 'package:test/test.dart';
+
+void main() {
+  // M5: payload builders snapshot caller-owned collections so later mutation
+  // cannot change the payload.
+  test('payload snapshots caller data', () {
+    final custom = <String, Object?>{
+      'nested': <String, Object?>{'x': 1},
+    };
+    final builder = ApnsPayloadBuilder().addCustomProperty('data', custom);
+    (custom['nested'] as Map<String, Object?>)['x'] = 2; // mutate the original
+    final map = builder.buildPayloadMap();
+    expect(((map['data'] as Map)['nested'] as Map)['x'], 1);
+  });
+
+  test('content state is snapshotted', () {
+    final state = <String, Object?>{'count': 1};
+    final builder = ApnsPayloadBuilder()
+        .setEvent(LiveActivityEvent.update)
+        .setContentState(state);
+    state['count'] = 2; // mutate the original
+    final aps = builder.buildPayloadMap()['aps'] as Map;
+    expect((aps['content-state'] as Map)['count'], 1);
+  });
+
+  // X1: a reply body exceeding maxResponseBodySize is rejected.
+  group('response body limit', () {
+    final caPem = File('test/certs/ca.pem').readAsStringSync();
+    final serverCert = File('test/certs/server.pem').readAsStringSync();
+    final serverKey = File('test/certs/server.key').readAsStringSync();
+    final signingKey = ApnsSigningKey.loadFromPkcs8FileSync(
+        'test/certs/AuthKey_TESTKEY123.p8', 'TEAMID1234', 'TESTKEY123');
+    final serverCertDer = base64Decode(serverCert
+        .split('\n')
+        .where((l) => !l.startsWith('-----') && l.isNotEmpty)
+        .join());
+    bool pin(X509Certificate c) {
+      final der = c.der;
+      if (der.length != serverCertDer.length) return false;
+      for (var i = 0; i < der.length; i++) {
+        if (der[i] != serverCertDer[i]) return false;
+      }
+      return true;
+    }
+
+    test('rejects an oversized reply body', () async {
+      final server = MockApnsServer(
+        serverCertificatePem: serverCert,
+        serverPrivateKeyPem: serverKey,
+        handlerFactory: ValidatingPushNotificationHandlerFactory(
+          deviceTokensByTopic: {'com.example.app': ['a' * 64]},
+          expirationTimestampsByDeviceToken: {
+            'b' * 64: DateTime.fromMillisecondsSinceEpoch(1700000000000),
+          },
+          verificationKeys: [
+            MockVerificationKey(
+                ApnsVerificationKey.fromSigningKey(signingKey), ['com.example.app']),
+          ],
+        ),
+      );
+      final port = await server.start();
+      final client = ApnsClient(ApnsHttp2ClientOptions(
+        host: 'localhost',
+        port: port,
+        signingKey: signingKey,
+        trustedServerCertificates: [caPem],
+        onBadCertificate: pin,
+        closeAfterIdle: Duration.zero,
+        maxResponseBodySize: 5,
+      ));
+      await expectLater(
+        client.sendNotification(SimpleApnsPushNotification(
+          token: 'b' * 64, // unregistered -> rejection body larger than 5 bytes
+          topic: 'com.example.app',
+          payload: ApnsPayloadBuilder().setAlertBody('hi').build(),
+        )),
+        throwsA(isA<ResponseTooLargeError>()),
+      );
+      await client.close();
+      await server.stop();
+    });
+  });
+}

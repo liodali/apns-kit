@@ -32,7 +32,12 @@ type connectionOptions struct {
 	tokenProvider           *TokenProvider
 	socketFactory           SocketFactory
 	logger                  Logger
+	maxResponseBodyBytes    int64
 }
+
+// DefaultMaxResponseBodySize caps the reply body read into memory (X1). APNs
+// replies are tiny; this bounds memory against a misbehaving peer.
+const DefaultMaxResponseBodySize int64 = 1 << 20
 
 // connection is a single HTTP/2 connection to the APNs gateway. Notifications
 // are multiplexed over it as concurrent streams.
@@ -214,7 +219,11 @@ func (c *connection) request(ctx context.Context, headers map[string]string, bod
 		return nil, fmt.Errorf("%w: %v", ErrDeliveryUnknown, err)
 	}
 
-	respBody, err := io.ReadAll(resp.Body)
+	limit := c.opts.maxResponseBodyBytes
+	if limit <= 0 {
+		limit = DefaultMaxResponseBodySize
+	}
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 	resp.Body.Close()
 	c.inFlight.Add(-1)
 	c.armIdleTimer()
@@ -225,6 +234,9 @@ func (c *connection) request(ctx context.Context, headers map[string]string, bod
 		// Headers were received, so the request was processed; only the
 		// reply body is missing.
 		return nil, ErrStreamClosed
+	}
+	if int64(len(respBody)) > limit {
+		return nil, ErrResponseTooLarge
 	}
 
 	raw := &rawResponse{statusCode: resp.StatusCode, headers: map[string]string{}, body: respBody}

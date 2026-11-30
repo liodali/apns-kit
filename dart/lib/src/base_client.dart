@@ -111,6 +111,9 @@ class ApnsHttp2ClientOptions {
   /// deadline; on expiry it throws [AcquireTimeoutError].
   final Duration acquireTimeout;
 
+  /// Caps the reply body read into memory (X1). Defaults to 1 MiB.
+  final int maxResponseBodySize;
+
   /// Receives metrics about the client's behavior and performance.
   final ApnsClientMetricsListener? metricsListener;
 
@@ -134,6 +137,7 @@ class ApnsHttp2ClientOptions {
     this.allowMissingAlpn = true,
     this.maxQueuedRequests = 0,
     this.acquireTimeout = Duration.zero,
+    this.maxResponseBodySize = 1 << 20,
     this.metricsListener,
     this.logger = const NoopLogger(),
   });
@@ -212,6 +216,7 @@ abstract class ApnsHttp2Client {
       logger: options.logger,
       onBadCertificate: options.onBadCertificate,
       allowMissingAlpn: options.allowMissingAlpn,
+      maxResponseBodyBytes: options.maxResponseBodySize,
     );
 
     return ApnsConnectionPool(

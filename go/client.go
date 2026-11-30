@@ -62,6 +62,10 @@ type ClientOptions struct {
 	// acquisition returns context.DeadlineExceeded.
 	AcquireTimeout time.Duration
 
+	// MaxResponseBodySize caps the reply body read into memory (X1). 0 uses
+	// DefaultMaxResponseBodySize.
+	MaxResponseBodySize int64
+
 	SocketFactory SocketFactory
 	Logger        Logger
 	Metrics       Metrics
@@ -149,6 +153,7 @@ func newClient(opts ClientOptions, defaultPort int) (*Client, error) {
 		tokenProvider:           tokenProvider,
 		socketFactory:           opts.SocketFactory,
 		logger:                  logger,
+		maxResponseBodyBytes:    opts.MaxResponseBodySize,
 	}
 
 	p := newPool(func(ctx context.Context) (*connection, error) {
@@ -266,6 +271,11 @@ func (c *Client) request(ctx context.Context, headers map[string]string, body []
 func (c *Client) SendNotification(ctx context.Context, n *Notification) (*Response, error) {
 	if c.IsClosed() {
 		return nil, ErrClientClosed
+	}
+	// Send-boundary validation: mutable fields must not yield an invalid Live
+	// Activity priority (M4).
+	if n.PushType == PushTypeLiveActivity && n.Priority != Immediate && n.Priority != ConservePower {
+		return nil, fmt.Errorf("apnskit: Live Activity notifications must use priority 5 or 10")
 	}
 	start := time.Now()
 	raw, err := c.request(ctx, buildNotificationHeaders(n), []byte(n.Payload), func() {
