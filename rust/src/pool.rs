@@ -46,7 +46,7 @@ pub(crate) struct Pool {
     // guards must be able to release reservations from `Drop` (R2).
     state: Mutex<PoolState>,
     /// Woken whenever a connection becomes available or a reservation is released.
-    available: Notify,
+    available: Arc<Notify>,
     connect: ConnectFn,
     capacity: usize,
     close_after_idle: Duration,
@@ -88,7 +88,7 @@ impl Pool {
         });
         Pool {
             state: Mutex::new(PoolState { connections: Vec::new(), pending: 0, waiting: 0, delay: Duration::ZERO, closed: false }),
-            available: Notify::new(),
+            available: Arc::new(Notify::new()),
             connect,
             capacity,
             close_after_idle,
@@ -200,6 +200,7 @@ impl Pool {
                     return Err(Error::PoolClosed);
                 }
                 let conn = Arc::new(conn);
+                conn.set_capacity_notify(self.available.clone());
                 state.connections.push(conn.clone());
                 drop(state);
                 self.metrics.connection_added();
@@ -247,7 +248,8 @@ impl Pool {
 fn pick(connections: &[Arc<Connection>]) -> Option<Arc<Connection>> {
     connections
         .iter()
-        .filter(|c| c.usable())
+        // Capacity-aware (B2): never select a healthy but saturated connection.
+        .filter(|c| c.usable() && c.has_stream_capacity())
         .min_by_key(|c| c.in_flight())
         .cloned()
 }
@@ -283,7 +285,7 @@ impl Pool {
     fn with_limits(connect: ConnectFn, capacity: usize, close_after_idle: Duration, max_queued: usize, acquire_timeout: Option<Duration>) -> Pool {
         Pool {
             state: Mutex::new(PoolState { connections: Vec::new(), pending: 0, waiting: 0, delay: Duration::ZERO, closed: false }),
-            available: Notify::new(),
+            available: Arc::new(Notify::new()),
             connect,
             capacity,
             close_after_idle,
@@ -641,7 +643,7 @@ mod tests {
         conn.begin_fake_request();
         assert!(!conn.has_stream_capacity());
         let err = conn.request(std::collections::HashMap::new(), None).await.err().expect("expected error");
-        assert!(matches!(err, Error::ConnectionNotUsable));
+        assert!(matches!(err, Error::StreamSaturated));
         conn.end_fake_request();
         server.stop();
     }
@@ -657,6 +659,88 @@ mod tests {
         assert!(conn.evict_if_idle(Duration::from_millis(1)), "idle connection evicted");
         let err = conn.request(std::collections::HashMap::new(), None).await.err().expect("expected error");
         assert!(matches!(err, Error::ConnectionNotUsable));
+        server.stop();
+    }
+
+    fn opts_streams(server: &MockServer, streams: usize) -> Arc<ConnectionOptions> {
+        let addr = server.addr();
+        Arc::new(ConnectionOptions {
+            host: addr.ip().to_string(),
+            port: addr.port(),
+            tls_config: Arc::new(tls_config),
+            connection_timeout: None,
+            token_provider: None,
+            socket_factory: None,
+            close_after_idle: Duration::ZERO,
+            graceful_shutdown_timeout: None,
+            max_response_body_bytes: 1 << 20,
+            max_concurrent_streams: streams,
+        })
+    }
+
+    fn pool_with_opts(opts: Arc<ConnectionOptions>, capacity: usize, max_queued: usize) -> Pool {
+        let connect: ConnectFn = Arc::new(move || {
+            let o = opts.clone();
+            Box::pin(async move { Connection::connect(&o).await })
+        });
+        Pool::with_limits(connect, capacity, Duration::ZERO, max_queued, None)
+    }
+
+    /// B2: a saturated connection makes the next acquisition wait, then succeed
+    /// when capacity is released — not fail or exhaust retries.
+    #[tokio::test]
+    async fn saturated_connection_waits_for_capacity() {
+        let server = start_server().await;
+        let pool = Arc::new(pool_with_opts(opts_streams(&server, 1), 1, 0));
+        let conn = pool.acquire().await.unwrap();
+        conn.begin_fake_request();
+        let p = pool.clone();
+        let waiter = tokio::spawn(async move { p.acquire().await });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!waiter.is_finished(), "acquisition must wait while saturated");
+        conn.end_fake_request();
+        let got = tokio::time::timeout(Duration::from_secs(2), waiter)
+            .await.unwrap().unwrap().unwrap();
+        assert!(Arc::ptr_eq(&got, &conn));
+        server.stop();
+    }
+
+    /// B2: the pool uses spare capacity on a second connection.
+    #[tokio::test]
+    async fn spare_capacity_on_second_connection() {
+        let server = start_server().await;
+        let pool = Arc::new(pool_with_opts(opts_streams(&server, 1), 2, 0));
+        let c1 = pool.acquire().await.unwrap();
+        c1.begin_fake_request();
+        let c2 = pool.acquire().await.unwrap();
+        c2.begin_fake_request();
+        assert!(!Arc::ptr_eq(&c1, &c2));
+        let p = pool.clone();
+        let waiter = tokio::spawn(async move { p.acquire().await });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!waiter.is_finished(), "both connections full; must wait");
+        c1.end_fake_request();
+        let got = tokio::time::timeout(Duration::from_secs(2), waiter)
+            .await.unwrap().unwrap().unwrap();
+        assert!(Arc::ptr_eq(&got, &c1));
+        server.stop();
+    }
+
+    /// B2: an all-full pool with a bounded queue returns an explicit overload.
+    #[tokio::test]
+    async fn all_full_pool_overload() {
+        let server = start_server().await;
+        let pool = Arc::new(pool_with_opts(opts_streams(&server, 1), 1, 1));
+        let conn = pool.acquire().await.unwrap();
+        conn.begin_fake_request();
+        let p = pool.clone();
+        let waiter = tokio::spawn(async move { p.acquire().await });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let err = pool.acquire().await.err().expect("expected overload");
+        assert!(matches!(err, Error::Overload));
+        conn.end_fake_request();
+        let _ = tokio::time::timeout(Duration::from_secs(2), waiter)
+            .await.unwrap().unwrap().unwrap();
         server.stop();
     }
 }

@@ -171,7 +171,8 @@ impl Client {
         if self.is_closed() {
             return Err(Error::ClientClosed);
         }
-        for attempt in 0..=MAX_RETRIES {
+        let mut attempt = 0;
+        loop {
             let conn = match self.pool.acquire().await {
                 Ok(c) => c,
                 Err(e) => {
@@ -183,6 +184,16 @@ impl Client {
             };
             match conn.request(headers.clone(), body.clone()).await {
                 Ok(resp) => return Ok(resp),
+                Err(Error::StreamSaturated) => {
+                    // Healthy connection at its stream cap (B2): re-acquire so
+                    // the pool can wait for capacity or use another connection.
+                    // Does not consume the unprocessed-retry budget, mark the
+                    // connection dead, or replay the request.
+                    if self.is_closed() {
+                        return Err(Error::ClientClosed);
+                    }
+                    continue;
+                }
                 Err(e) => {
                     // Retry only failures that prove the request was not
                     // processed. Ambiguous outcomes (DeliveryUnknown) and
@@ -190,6 +201,7 @@ impl Client {
                     // untouched: APNs may have processed the request.
                     let unprocessed = matches!(e, Error::RefusedStream | Error::ConnectionNotUsable | Error::GoAwayUnprocessed);
                     if unprocessed && !self.is_closed() && attempt < MAX_RETRIES {
+                        attempt += 1;
                         continue;
                     }
                     if self.is_closed() && matches!(e, Error::ConnectionNotUsable | Error::PoolClosed) {
@@ -199,7 +211,6 @@ impl Client {
                 }
             }
         }
-        Err(Error::DeliveryUnknown)
     }
 
     /// Sends a push notification. Returns the gateway's accept/reject decision.

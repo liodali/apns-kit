@@ -43,6 +43,10 @@ pub enum Error {
     AcquireTimeout(u64),
     /// A reply body exceeded `max_response_body_size` (X1).
     ResponseTooLarge,
+    /// A healthy connection is at its client-side concurrent-stream cap (B2).
+    /// Distinct from [`Error::ConnectionNotUsable`]: the pool should wait for
+    /// capacity or use another connection, not treat it as dead or replay.
+    StreamSaturated,
     /// APNs rejected a channel management request. Handling depends on the
     /// status: 400/403/404/405/410/413 rejections are permanent for the
     /// unchanged request (fix the request or credentials first); 429 means
@@ -79,6 +83,7 @@ impl fmt::Display for Error {
             Error::Overload => write!(f, "too many queued requests; the client is overloaded"),
             Error::AcquireTimeout(ms) => write!(f, "timed out after {ms} ms waiting for a connection"),
             Error::ResponseTooLarge => write!(f, "response body exceeds the configured size limit"),
+            Error::StreamSaturated => write!(f, "connection is at its concurrent-stream capacity"),
             Error::ChannelManagement { status_code, reason, .. } => {
                 write!(f, "channel management rejected with status {status_code}")?;
                 if let Some(r) = reason {

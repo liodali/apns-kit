@@ -45,6 +45,9 @@ struct ConnState {
     /// admitted request is never aborted as idle, and a closing connection
     /// admits no new request (F3).
     admission: Mutex<()>,
+    /// Set by the pool so releasing a stream reservation wakes capacity waiters
+    /// (B2).
+    capacity_notify: std::sync::OnceLock<Arc<tokio::sync::Notify>>,
 }
 
 /// A single HTTP/2 connection. Notifications are multiplexed over it.
@@ -71,6 +74,10 @@ impl Drop for InFlightGuard<'_> {
         if prev == 1 {
             self.0.drained.notify_waiters();
         }
+        // Wake pool capacity waiters whenever a stream slot frees (B2).
+        if let Some(n) = self.0.capacity_notify.get() {
+            n.notify_waiters();
+        }
     }
 }
 
@@ -96,6 +103,7 @@ impl Connection {
                 last_used: Mutex::new(Instant::now()),
                 drained: tokio::sync::Notify::new(),
                 admission: Mutex::new(()),
+                capacity_notify: std::sync::OnceLock::new(),
             });
             let driver_state = state.clone();
             let driver = Arc::new(tokio::spawn(async move {
@@ -159,6 +167,11 @@ impl Connection {
     pub fn has_stream_capacity(&self) -> bool {
         self.max_concurrent_streams == 0
             || self.state.in_flight.load(Ordering::SeqCst) < self.max_concurrent_streams
+    }
+
+    /// Registers the pool's capacity notify so stream releases wake waiters (B2).
+    pub(crate) fn set_capacity_notify(&self, n: Arc<tokio::sync::Notify>) {
+        let _ = self.state.capacity_notify.set(n);
     }
 
     /// Reset the idle clock (called when the pool hands this connection out).
@@ -253,6 +266,9 @@ impl Connection {
         if prev == 1 {
             self.state.drained.notify_waiters();
         }
+        if let Some(n) = self.state.capacity_notify.get() {
+            n.notify_waiters();
+        }
     }
 
     pub async fn request(
@@ -269,9 +285,9 @@ impl Connection {
                 return Err(Error::ConnectionNotUsable);
             }
             if !self.has_stream_capacity() {
-                // At the client-side stream cap; let the pool use another
-                // connection rather than queueing hidden work (X1).
-                return Err(Error::ConnectionNotUsable);
+                // Healthy but full (B2): distinct from a dead connection. The
+                // pool waits for capacity or uses another connection.
+                return Err(Error::StreamSaturated);
             }
             self.state.in_flight.fetch_add(1, Ordering::SeqCst);
             *self.state.last_used.lock().unwrap() = Instant::now();
