@@ -34,4 +34,31 @@ void main() {
       expect(() => ApnsExpiration.fromLegacy('soon'), throwsArgumentError);
     });
   });
+
+  group('copyWith (M8)', () {
+    final base = SimpleApnsPushNotification(
+      token: 'a' * 64, topic: 'com.example.app', payload: '{}',
+      collapseId: 'c1', apnsId: 'id1',
+    );
+
+    test('replaces provided fields and keeps the rest', () {
+      final copy = base.copyWith(payload: '{"x":1}', collapseId: 'c2');
+      expect(copy.payload, '{"x":1}');
+      expect(copy.collapseId, 'c2');
+      expect(copy.apnsId, 'id1');
+      expect(copy.token, base.token);
+    });
+
+    test('null clears a nullable field explicitly', () {
+      final copy = base.copyWith(collapseId: null, apnsId: null);
+      expect(copy.collapseId, isNull);
+      expect(copy.apnsId, isNull);
+    });
+
+    test('omitting a nullable field keeps it', () {
+      final copy = base.copyWith(payload: '{}');
+      expect(copy.collapseId, 'c1');
+      expect(copy.apnsId, 'id1');
+    });
+  });
 }

@@ -220,6 +220,32 @@ class SimpleApnsPushNotification implements ApnsPushNotification {
 
   static const _defaultExpirationSentinel = Object();
 
+  static const _copyUnset = Object();
+
+  /// Returns a copy with the given fields replaced (M8). Nullable fields
+  /// ([expiration], [pushType], [collapseId], [apnsId]) use a sentinel so passing
+  /// `null` explicitly clears them, while omitting them keeps the current value.
+  SimpleApnsPushNotification copyWith({
+    String? token,
+    String? topic,
+    String? payload,
+    Object? expiration = _copyUnset,
+    DeliveryPriority? priority,
+    Object? pushType = _copyUnset,
+    Object? collapseId = _copyUnset,
+    Object? apnsId = _copyUnset,
+  }) =>
+      SimpleApnsPushNotification(
+        token: token ?? this.token,
+        topic: topic ?? this.topic,
+        payload: payload ?? this.payload,
+        expiration: identical(expiration, _copyUnset) ? this.expiration : expiration,
+        priority: priority ?? this.priority,
+        pushType: identical(pushType, _copyUnset) ? this.pushType : pushType as PushType?,
+        collapseId: identical(collapseId, _copyUnset) ? this.collapseId : collapseId as String?,
+        apnsId: identical(apnsId, _copyUnset) ? this.apnsId : apnsId as String?,
+      );
+
   @override
   String toString() => 'SimpleApnsPushNotification{token: $token, '
       'topic: $topic, payload: $payload, expiration: $expiration, '
