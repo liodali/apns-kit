@@ -44,6 +44,7 @@ void main() {
 
   late MockApnsServer server;
   late int port;
+  var _serverStarted = false;
 
   Future<void> startServer(
       {Duration responseDelay = Duration.zero,
@@ -66,12 +67,16 @@ void main() {
       ),
     );
     port = await server.start();
+    _serverStarted = true;
   }
 
-  ApnsClient buildClient({_Metrics? metrics, int concurrentConnections = 1}) =>
+  ApnsClient buildClient(
+          {_Metrics? metrics,
+          int concurrentConnections = 1,
+          int? portOverride}) =>
       ApnsClient(ApnsHttp2ClientOptions(
         host: 'localhost',
-        port: port,
+        port: portOverride ?? port,
         signingKey: signingKey,
         trustedServerCertificates: [caPem],
         onBadCertificate: pinServerCert,
@@ -86,7 +91,9 @@ void main() {
         payload: ApnsPayloadBuilder().setAlertBody('hi').build(),
       );
 
-  tearDown(() async => server.stop());
+  tearDown(() async {
+    if (_serverStarted) await server.stop();
+  });
 
   test('an already-cancelled signal fails before submission', () async {
     await startServer();
@@ -139,16 +146,21 @@ void main() {
     await received.close();
   });
 
-  test('a deadline signal cancels an active request', () async {
+  test('a deadline signal cancels an active request after submission', () async {
     final received = StreamController<Map<String, String>>.broadcast();
     await startServer(rawResponder: (stream, headers, payload) {
       received.add(headers);
     });
     final client = buildClient();
+    final cancel = ApnsCancellation.after(const Duration(seconds: 2));
     final recv = received.stream.first;
-    final future = client.sendNotification(notification(),
-        cancellation: ApnsCancellation.after(const Duration(milliseconds: 300)));
-    await recv; // submitted before the deadline fires
+    final future = client.sendNotification(notification(), cancellation: cancel);
+    await recv; // submission confirmed by the server
+    // Verify the ordering explicitly rather than assuming a fixed setup time:
+    // the deadline must still be pending after submission, so the cancellation
+    // is post-submission. A pathologically slow setup fails this loudly instead
+    // of silently yielding deliveryUnknown: false.
+    expect(cancel.isCancelled, isFalse);
     await expectLater(
       future,
       throwsA(isA<RequestCancelledError>()
@@ -199,4 +211,131 @@ void main() {
         reason: 'the deadline timer must be released on setup failure (F6)');
     await client.close();
   });
+
+  // B7: a refused first attempt (known-unprocessed) is retried; the retry stalls,
+  // and the ORIGINAL request-owned deadline must still cancel it. Uses raw HTTP/2
+  // frames because the public Dart http2 server API cannot emit REFUSED_STREAM
+  // (terminate() hardcodes CANCEL). If the deadline were released after the first
+  // attempt (F6 regression), the stalled retry would hang instead of cancelling.
+  test('refused first attempt then stalled retry uses the original deadline (B7)',
+      () async {
+    final raw = _RawH2Server(serverCert, serverKey);
+    final rawPort = await raw.start();
+    final client = buildClient(portOverride: rawPort);
+    final cancel = ApnsCancellation.after(const Duration(seconds: 2));
+    final future = client.sendNotification(notification(), cancellation: cancel);
+    // Deterministic submission sync: the retry reached the server.
+    await raw.receivedRetry.future.timeout(const Duration(seconds: 5));
+    // The original deadline survived the refused attempt and is still pending
+    // after the retry was submitted (explicit ordering check, not a timing guess).
+    expect(cancel.isCancelled, isFalse);
+    await expectLater(
+      future,
+      throwsA(isA<RequestCancelledError>()
+          .having((e) => e.deliveryUnknown, 'deliveryUnknown', isTrue)),
+    );
+    expect(raw.attempts, 2,
+        reason: 'one refused attempt + one retry; no extra replay');
+    await client.close();
+    await raw.stop();
+  });
+}
+
+/// A minimal raw HTTP/2 server that refuses the first complete request with
+/// REFUSED_STREAM (error code 7) and stalls the retry. Built on raw frames so a
+/// test can exercise a known-unprocessed refusal the public Dart http2 server
+/// API cannot produce.
+class _RawH2Server {
+  final String certPem;
+  final String keyPem;
+  SecureServerSocket? _socket;
+  final _conns = <SecureSocket>[];
+  int attempts = 0;
+  final receivedRetry = Completer<void>();
+
+  _RawH2Server(this.certPem, this.keyPem);
+
+  Future<int> start() async {
+    final ctx = SecurityContext()
+      ..useCertificateChainBytes(utf8.encode(certPem))
+      ..usePrivateKeyBytes(utf8.encode(keyPem));
+    _socket = await SecureServerSocket.bind('localhost', 0, ctx,
+        supportedProtocols: ['h2']);
+    _socket!.listen(_handle, onError: (Object _) {});
+    return _socket!.port;
+  }
+
+  Future<void> stop() async {
+    for (final c in _conns) {
+      c.destroy();
+    }
+    await _socket?.close();
+  }
+
+  void _handle(SecureSocket socket) {
+    _conns.add(socket);
+    final pending = <int>[];
+    var prefaceRead = false;
+    socket.listen((data) {
+      pending.addAll(data);
+      while (true) {
+        if (!prefaceRead) {
+          if (pending.length < 24) break;
+          pending.removeRange(0, 24);
+          prefaceRead = true;
+          _writeFrame(socket, 4, 0, 0, const []); // server SETTINGS
+          continue;
+        }
+        if (pending.length < 9) break;
+        final length = (pending[0] << 16) | (pending[1] << 8) | pending[2];
+        final type = pending[3];
+        final flags = pending[4];
+        final streamID = ((pending[5] & 0x7f) << 24) |
+            (pending[6] << 16) | (pending[7] << 8) | pending[8];
+        if (pending.length < 9 + length) break;
+        final payload = pending.sublist(9, 9 + length);
+        pending.removeRange(0, 9 + length);
+        _onFrame(socket, type, flags, streamID, payload);
+      }
+    }, onError: (Object _) {}, onDone: () {});
+  }
+
+  void _onFrame(SecureSocket socket, int type, int flags, int streamID,
+      List<int> payload) {
+    switch (type) {
+      case 4: // SETTINGS
+        if ((flags & 1) == 0) _writeFrame(socket, 4, 1, 0, const []);
+        break;
+      case 6: // PING
+        if ((flags & 1) == 0) _writeFrame(socket, 6, 1, 0, payload);
+        break;
+      case 1: // HEADERS
+        if ((flags & 1) != 0) _complete(socket, streamID);
+        break;
+      case 0: // DATA
+        if ((flags & 1) != 0) _complete(socket, streamID);
+        break;
+    }
+  }
+
+  void _complete(SecureSocket socket, int streamID) {
+    attempts++;
+    if (attempts == 1) {
+      _writeFrame(socket, 3, 0, streamID, [0, 0, 0, 7]); // RST_STREAM REFUSED
+    } else if (!receivedRetry.isCompleted) {
+      receivedRetry.complete(); // retry received; stall (no response)
+    }
+  }
+
+  void _writeFrame(SecureSocket socket, int type, int flags, int streamID,
+      List<int> payload) {
+    final len = payload.length;
+    socket.add([
+      (len >> 16) & 0xff, (len >> 8) & 0xff, len & 0xff,
+      type, flags,
+      (streamID >> 24) & 0x7f, (streamID >> 16) & 0xff,
+      (streamID >> 8) & 0xff, streamID & 0xff,
+      ...payload,
+    ]);
+  }
 }
