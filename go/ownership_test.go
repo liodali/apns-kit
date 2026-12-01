@@ -2,6 +2,7 @@ package apnskit
 
 import (
 	"context"
+	"strings"
 	"testing"
 )
 
@@ -88,6 +89,64 @@ func TestCloneJSONValueConcreteCollections(t *testing.T) {
 	s[0] = 99
 	if b2.BuildMap()["s"].([]int)[0] != 1 {
 		t.Fatal("[]int was aliased, not snapshotted")
+	}
+}
+
+// B4: snapshotting preserves the nil-versus-empty distinction for every
+// supported collection kind (nil -> JSON null, non-nil empty -> [] / {} / "").
+func TestSnapshotNilVersusEmpty(t *testing.T) {
+	cases := []struct {
+		name  string
+		value any
+		want  string
+	}{
+		{"nil map[string]any", map[string]any(nil), "null"},
+		{"empty map[string]any", map[string]any{}, "{}"},
+		{"nil []any", []any(nil), "null"},
+		{"empty []any", []any{}, "[]"},
+		{"nil []string", []string(nil), "null"},
+		{"empty []string", []string{}, "[]"},
+		{"nil []int", []int(nil), "null"},
+		{"empty []int", []int{}, "[]"},
+		{"nil []byte", []byte(nil), "null"},
+		{"empty []byte", []byte{}, `""`},
+		{"nil map[string]string", map[string]string(nil), "null"},
+		{"empty map[string]string", map[string]string{}, "{}"},
+	}
+	for _, tc := range cases {
+		b := NewPayloadBuilder()
+		if _, err := b.AddCustomProperty("v", tc.value); err != nil {
+			t.Fatal(err)
+		}
+		s, err := b.BuildChecked()
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := `"v":` + tc.want
+		if !strings.Contains(s, want) {
+			t.Errorf("%s: got %s, want substring %s", tc.name, s, want)
+		}
+	}
+}
+
+// B4: nested nil collections keep their null representation after snapshotting.
+func TestSnapshotNestedNilPreserved(t *testing.T) {
+	b := NewPayloadBuilder()
+	if _, err := b.AddCustomProperty("v", map[string]any{
+		"nilSlice": []any(nil),
+		"nilMap":   map[string]any(nil),
+		"empty":    []string{},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	s, err := b.BuildChecked()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"nilSlice":null`, `"nilMap":null`, `"empty":[]`} {
+		if !strings.Contains(s, want) {
+			t.Errorf("got %s, want substring %s", s, want)
+		}
 	}
 }
 

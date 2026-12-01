@@ -198,7 +198,8 @@ func localizedText(key string, args []string) map[string]any {
 // Supported JSON inputs are maps with string keys, slices, and primitives
 // (string, bool, numeric, nil). Any other map or slice kind is snapshotted
 // reflectively so no mutable alias is silently retained; other values pass
-// through unchanged.
+// through unchanged. Nil collections stay nil (JSON null) and non-nil empty
+// collections stay empty (JSON [] / {}); the distinction is preserved.
 func cloneJSONValue(v any) any {
 	if v == nil {
 		return nil
@@ -207,17 +208,28 @@ func cloneJSONValue(v any) any {
 	case map[string]any:
 		return cloneJSONMap(t)
 	case []any:
+		if t == nil {
+			return t
+		}
 		out := make([]any, len(t))
 		for i, val := range t {
 			out[i] = cloneJSONValue(val)
 		}
 		return out
 	case []string:
-		return append([]string(nil), t...)
+		if t == nil {
+			return t
+		}
+		out := make([]string, len(t))
+		copy(out, t)
+		return out
 	}
 	rv := reflect.ValueOf(v)
 	switch rv.Kind() {
 	case reflect.Map:
+		if rv.IsNil() {
+			return v
+		}
 		out := reflect.MakeMapWithSize(rv.Type(), rv.Len())
 		iter := rv.MapRange()
 		for iter.Next() {
@@ -225,6 +237,9 @@ func cloneJSONValue(v any) any {
 		}
 		return out.Interface()
 	case reflect.Slice:
+		if rv.IsNil() {
+			return v
+		}
 		out := reflect.MakeSlice(rv.Type(), rv.Len(), rv.Len())
 		for i := 0; i < rv.Len(); i++ {
 			out.Index(i).Set(cloneElem(rv.Type().Elem(), rv.Index(i).Interface()))
