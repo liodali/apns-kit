@@ -34,6 +34,8 @@ mod mock_server;
 mod notification;
 mod payload;
 mod pool;
+#[cfg(test)]
+mod wire_contract;
 
 pub use auth::{AuthenticationToken, SigningKey, TokenProvider, VerificationKey};
 pub use channel::{ChannelConfiguration, ChannelManagementClient, CreatedChannel, MessageStoragePolicy};

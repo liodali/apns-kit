@@ -1,0 +1,38 @@
+{
+  "_comment": "Shared cross-language APNs wire contract. Each port's contract test asserts its own wire output matches these canonical values, so divergence between ports is caught even when a port's own mock agrees with it. This is the cross-port endpoint-contract suite (endpoint review recommendation 4).",
+  "pushTypeValues": [
+    "accessory", "alert", "background", "complication", "controls",
+    "fileprovider", "liveactivity", "location", "mdm", "pushtotalk",
+    "voip", "widgets"
+  ],
+  "priorityValues": [10, 5, 1],
+  "expirationDeliverOnce": "0",
+  "liveActivityTopicSuffix": ".push-type.liveactivity",
+  "payloadFacts": {
+    "badge": 5,
+    "sound": "default",
+    "contentAvailable": 1,
+    "mutableContent": 1,
+    "customKey": "foo",
+    "customValue": "bar"
+  },
+  "errorResponses": [
+    { "status": 400, "reason": "BadDeviceToken", "retry": "permanent" },
+    { "status": 400, "reason": "DeviceTokenNotForTopic", "retry": "permanent" },
+    { "status": 403, "reason": "ExpiredProviderToken", "retry": "auth" },
+    { "status": 404, "reason": "BadPath", "retry": "permanent" },
+    { "status": 405, "reason": "MethodNotAllowed", "retry": "permanent" },
+    { "status": 410, "reason": "Unregistered", "retry": "permanent" },
+    { "status": 413, "reason": "PayloadTooLarge", "retry": "permanent" },
+    { "status": 429, "reason": "TooManyRequests", "retry": "throttle" },
+    { "status": 500, "reason": "InternalServerError", "retry": "transient" },
+    { "status": 503, "reason": "ServiceUnavailable", "retry": "transient" }
+  ],
+  "retrySafety": {
+    "refusedStream": "unprocessed",
+    "goawayAboveLastStreamId": "unprocessed",
+    "connectionClosingBeforeSubmission": "unprocessed",
+    "disconnectAfterSubmission": "ambiguous",
+    "headersThenDrop": "ambiguous"
+  }
+}
