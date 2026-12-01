@@ -1,0 +1,102 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# All four ports share synthetic test fixtures (gitignored secrets-shaped files);
+# each job regenerates them via scripts/generate-test-fixtures.sh (openssl 3+).
+
+jobs:
+  go:
+    name: Go
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: go
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+      - name: Generate test fixtures
+        run: ../scripts/generate-test-fixtures.sh
+      - name: Vet
+        run: go vet ./...
+      - name: Test (race, repeated)
+        run: go test -race ./... -count=2 -timeout=120s
+
+  rust:
+    name: Rust
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: rust
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Generate test fixtures
+        run: ../scripts/generate-test-fixtures.sh
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+      - name: Test
+        run: cargo test
+
+  dart:
+    name: Dart
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: dart
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dart-lang/setup-dart@v1
+      - name: Install dependencies
+        run: dart pub get
+      - name: Generate test fixtures
+        run: ../scripts/generate-test-fixtures.sh
+      - name: Analyze
+        run: dart analyze
+      - name: Test
+        run: dart test --reporter expanded --timeout=60s
+
+  js:
+    name: JavaScript
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: js
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+      - name: Generate test fixtures
+        run: ../scripts/generate-test-fixtures.sh
+      - name: Test
+        run: bun test
+
+  concurrency:
+    name: Repeated concurrency lane
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+      - uses: dart-lang/setup-dart@v1
+      - name: Generate test fixtures
+        run: ./scripts/generate-test-fixtures.sh
+      - name: Go race (repeated)
+        working-directory: go
+        run: go test -race ./... -count=3 -timeout=180s
+      - name: Dart cancellation/admission under load (repeated)
+        working-directory: dart
+        run: |
+          dart pub get
+          for i in 1 2 3; do
+            dart test test/cancellation_test.dart test/admission_test.dart --concurrency=4 --timeout=60s
+          done
