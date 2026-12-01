@@ -244,7 +244,8 @@ void main() {
     final future = client.sendNotification(notification(), cancellation: cancel);
     // Deterministic submission sync: the retry reached the server.
     await raw.receivedRetry.future.timeout(const Duration(seconds: 5));
-    final retryAt = DateTime.now();
+    // Monotonic elapsed measurement (Stopwatch), not wall-clock DateTime.now().
+    final remainingClock = Stopwatch()..start();
     // The original deadline survived the refused attempt and is still pending.
     expect(cancel.isCancelled, isFalse);
     await expectLater(
@@ -252,7 +253,8 @@ void main() {
       throwsA(isA<RequestCancelledError>()
           .having((e) => e.deliveryUnknown, 'deliveryUnknown', isTrue)),
     );
-    final remaining = DateTime.now().difference(retryAt);
+    remainingClock.stop();
+    final remaining = remainingClock.elapsed;
     // Original expiry leaves deadline - delay (~1.4 s) after retry; a restarted
     // deadline would leave the full deadline (~2 s). Threshold sits between them.
     expect(remaining < deadline - delay ~/ 2, isTrue,
