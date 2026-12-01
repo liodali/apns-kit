@@ -103,11 +103,13 @@ void main() {
     test('a saturated connection makes the next request wait, then succeed (B2)',
         () async {
       final release = Completer<void>();
+      final received = StreamController<Map<String, String>>.broadcast();
       final server = MockApnsServer(
         serverCertificatePem: serverCert,
         serverPrivateKeyPem: serverKey,
         handlerFactory: validHandler,
         rawResponder: (stream, headers, payload) async {
+          received.add(headers);
           await release.future;
           stream.sendHeaders([
             Header.ascii(':status', '200'),
@@ -117,14 +119,17 @@ void main() {
       );
       final port = await server.start();
       final client = ApnsClient(opts(port, connections: 1, streams: 1));
+      // Explicit submission sync: the first request must hold the only stream
+      // slot before the second is sent (no fixed sleep racing cold setup).
+      final recv1 = received.stream.first;
       final first = client.sendNotification(notif());
       first.then((_) {}, onError: (Object _) {});
-      // Let the first request occupy the only stream slot.
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await recv1;
       var secondSettled = false;
       final second = client.sendNotification(notif());
       second.then((_) => secondSettled = true, onError: (Object _) {});
-      await Future<void>.delayed(const Duration(milliseconds: 100));
+      // The second cannot settle: the slot is held and release has not fired.
+      await Future<void>.delayed(const Duration(milliseconds: 50));
       expect(secondSettled, isFalse,
           reason: 'second request must wait for capacity, not fail');
       release.complete();
@@ -132,17 +137,18 @@ void main() {
       expect((await second).accepted, isTrue);
       await client.close();
       await server.stop();
+      await received.close();
     });
 
     test('spare capacity on a second connection is used (B2)', () async {
       final release = Completer<void>();
-      var received = 0;
+      final received = StreamController<Map<String, String>>.broadcast();
       final server = MockApnsServer(
         serverCertificatePem: serverCert,
         serverPrivateKeyPem: serverKey,
         handlerFactory: validHandler,
         rawResponder: (stream, headers, payload) async {
-          received++;
+          received.add(headers);
           await release.future;
           stream.sendHeaders([
             Header.ascii(':status', '200'),
@@ -152,29 +158,36 @@ void main() {
       );
       final port = await server.start();
       final client = ApnsClient(opts(port, connections: 2, streams: 1));
-      final futures = [for (var i = 0; i < 3; i++) client.sendNotification(notif())];
-      for (final f in futures) {
-        f.then((_) {}, onError: (Object _) {});
-      }
-      while (received < 2) {
-        await Future<void>.delayed(const Duration(milliseconds: 5));
-      }
-      // Third request waits: both connections full, at connection capacity.
-      await Future<void>.delayed(const Duration(milliseconds: 80));
+      // Submit two requests onto separate connections, confirming each receipt.
+      final recv1 = received.stream.first;
+      final f1 = client.sendNotification(notif());
+      f1.then((_) {}, onError: (Object _) {});
+      await recv1;
+      final recv2 = received.stream.first;
+      final f2 = client.sendNotification(notif());
+      f2.then((_) {}, onError: (Object _) {});
+      await recv2;
+      // Both connections are now full at connection capacity; the third waits.
+      final f3 = client.sendNotification(notif());
+      f3.then((_) {}, onError: (Object _) {});
+      await Future<void>.delayed(const Duration(milliseconds: 50));
       release.complete();
-      final responses = await Future.wait(futures);
+      final responses = await Future.wait([f1, f2, f3]);
       expect(responses.every((r) => r.accepted), isTrue);
       await client.close();
       await server.stop();
+      await received.close();
     });
 
     test('an all-full bounded pool returns an explicit overload (B2)', () async {
       final release = Completer<void>();
+      final received = StreamController<Map<String, String>>.broadcast();
       final server = MockApnsServer(
         serverCertificatePem: serverCert,
         serverPrivateKeyPem: serverKey,
         handlerFactory: validHandler,
         rawResponder: (stream, headers, payload) async {
+          received.add(headers);
           await release.future;
           stream.sendHeaders([
             Header.ascii(':status', '200'),
@@ -185,9 +198,10 @@ void main() {
       final port = await server.start();
       final client =
           ApnsClient(opts(port, connections: 1, streams: 1, maxQueued: 1));
+      final recv1 = received.stream.first;
       final first = client.sendNotification(notif());
       first.then((_) {}, onError: (Object _) {});
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await recv1; // first holds the only stream slot
       // Two more race for the single queue slot: one waits, one is overloaded.
       final a = client
           .sendNotification(notif())
@@ -205,15 +219,18 @@ void main() {
       await first;
       await client.close();
       await server.stop();
+      await received.close();
     });
 
     test('cancelling a waiting acquisition settles it promptly (B2)', () async {
       final release = Completer<void>();
+      final received = StreamController<Map<String, String>>.broadcast();
       final server = MockApnsServer(
         serverCertificatePem: serverCert,
         serverPrivateKeyPem: serverKey,
         handlerFactory: validHandler,
         rawResponder: (stream, headers, payload) async {
+          received.add(headers);
           await release.future;
           stream.sendHeaders([
             Header.ascii(':status', '200'),
@@ -223,19 +240,26 @@ void main() {
       );
       final port = await server.start();
       final client = ApnsClient(opts(port, connections: 1, streams: 1));
+      // Confirm the first request holds the slot so the second deterministically
+      // queues (is not submitted); cancelling it must not reset a live stream.
+      final recv1 = received.stream.first;
       final first = client.sendNotification(notif());
       first.then((_) {}, onError: (Object _) {});
-      await Future<void>.delayed(const Duration(milliseconds: 50));
+      await recv1;
       final cancellation = ApnsCancellation();
       final second = client.sendNotification(notif(), cancellation: cancellation);
       second.then((_) {}, onError: (Object _) {});
       await Future<void>.delayed(const Duration(milliseconds: 50));
       cancellation.cancel();
-      await expectLater(second, throwsA(isA<RequestCancelledError>()));
+      await expectLater(
+          second,
+          throwsA(isA<RequestCancelledError>()
+              .having((e) => e.deliveryUnknown, 'deliveryUnknown', isFalse)));
       release.complete();
-      await first;
+      expect((await first).accepted, isTrue);
       await client.close();
       await server.stop();
+      await received.close();
     });
   });
 
