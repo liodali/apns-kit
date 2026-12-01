@@ -408,18 +408,21 @@ func TestWaitingAcquisitionClose(t *testing.T) {
 }
 
 // B7: a refused first attempt (known-unprocessed) is retried; the retry stalls,
-// and the ORIGINAL request deadline must still cancel it. If the deadline were
-// reset or dropped after the first attempt, the stalled retry would not be
-// cancelled by the original context.
+// and the ORIGINAL request deadline must still cancel it. A controlled
+// first-attempt delay creates a known gap so the test distinguishes the original
+// expiry (~deadline) from a deadline restarted on retry (~deadline + delay).
 func TestRefusedFirstAttemptStalledRetryUsesOriginalDeadline(t *testing.T) {
+	const delay = 600 * time.Millisecond
+	const deadline = 2 * time.Second
 	var attempts int32
 	stall := make(chan struct{})
 	defer close(stall)
 	s := startRawH2Server(t, func(t *testing.T, conn net.Conn, connIdx int, fr *http2.Framer, streamID uint32) {
 		n := atomic.AddInt32(&attempts, 1)
 		if n == 1 {
-			// REFUSED_STREAM guarantees the request was not processed; the
-			// client retries on the same (still usable) connection.
+			// Controlled delay, then REFUSED_STREAM (never processed; client
+			// retries on the same still-usable connection).
+			time.Sleep(delay)
 			_ = fr.WriteRSTStream(streamID, http2.ErrCodeRefusedStream)
 			return
 		}
@@ -434,13 +437,20 @@ func TestRefusedFirstAttemptStalledRetryUsesOriginalDeadline(t *testing.T) {
 	}
 	defer c.Close()
 
-	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), deadline)
 	defer cancel()
+	start := time.Now()
 	_, err = c.SendNotification(ctx, testNotification())
+	elapsed := time.Since(start)
 	if !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("expected the original deadline to cancel the stalled retry, got %v", err)
 	}
 	if got := atomic.LoadInt32(&attempts); got != 2 {
 		t.Fatalf("expected exactly one refused attempt + one retry, got %d", got)
+	}
+	// Original expiry is ~deadline; a restarted deadline would be ~deadline+delay.
+	// The threshold sits between them (load shifts both, but the gap is the delay).
+	if elapsed >= deadline+delay/2 {
+		t.Fatalf("expiry %v suggests a restarted deadline, want ~%v", elapsed, deadline)
 	}
 }

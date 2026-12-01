@@ -148,18 +148,28 @@ void main() {
 
   test('a deadline signal cancels an active request after submission', () async {
     final received = StreamController<Map<String, String>>.broadcast();
+    var count = 0;
     await startServer(rawResponder: (stream, headers, payload) {
-      received.add(headers);
+      count++;
+      if (count == 1) {
+        // Warm-up reply establishes the connection so the deadline request below
+        // has no cold TLS setup in its critical path (removes slow-CI sensitivity).
+        stream.sendHeaders([
+          Header.ascii(':status', '200'),
+          Header.ascii('apns-id', headers['apns-id'] ?? 'id'),
+        ], endStream: true);
+        return;
+      }
+      received.add(headers); // stall the deadline request
     });
     final client = buildClient();
+    await client.sendNotification(notification()); // warm the connection
     final cancel = ApnsCancellation.after(const Duration(seconds: 2));
     final recv = received.stream.first;
     final future = client.sendNotification(notification(), cancellation: cancel);
-    await recv; // submission confirmed by the server
-    // Verify the ordering explicitly rather than assuming a fixed setup time:
-    // the deadline must still be pending after submission, so the cancellation
-    // is post-submission. A pathologically slow setup fails this loudly instead
-    // of silently yielding deliveryUnknown: false.
+    await recv; // submitted on the warm connection (no cold setup)
+    // Verify the ordering explicitly: the deadline is still pending after
+    // submission, so the cancellation is post-submission.
     expect(cancel.isCancelled, isFalse);
     await expectLater(
       future,
@@ -219,21 +229,35 @@ void main() {
   // attempt (F6 regression), the stalled retry would hang instead of cancelling.
   test('refused first attempt then stalled retry uses the original deadline (B7)',
       () async {
-    final raw = _RawH2Server(serverCert, serverKey);
+    // A controlled first-attempt delay creates a known gap between request start
+    // and retry submission. The original deadline (2 s from start) must expire
+    // ~2 s - delay after the retry submits; a deadline RESTARTED on retry would
+    // give the retry a full fresh 2 s. Measuring the remaining deadline after
+    // retry submission distinguishes the two robustly (the difference is
+    // load-invariant, unlike an absolute elapsed-time guess).
+    const delay = Duration(milliseconds: 600);
+    const deadline = Duration(seconds: 2);
+    final raw = _RawH2Server(serverCert, serverKey, firstAttemptDelay: delay);
     final rawPort = await raw.start();
     final client = buildClient(portOverride: rawPort);
-    final cancel = ApnsCancellation.after(const Duration(seconds: 2));
+    final cancel = ApnsCancellation.after(deadline);
     final future = client.sendNotification(notification(), cancellation: cancel);
     // Deterministic submission sync: the retry reached the server.
     await raw.receivedRetry.future.timeout(const Duration(seconds: 5));
-    // The original deadline survived the refused attempt and is still pending
-    // after the retry was submitted (explicit ordering check, not a timing guess).
+    final retryAt = DateTime.now();
+    // The original deadline survived the refused attempt and is still pending.
     expect(cancel.isCancelled, isFalse);
     await expectLater(
       future,
       throwsA(isA<RequestCancelledError>()
           .having((e) => e.deliveryUnknown, 'deliveryUnknown', isTrue)),
     );
+    final remaining = DateTime.now().difference(retryAt);
+    // Original expiry leaves deadline - delay (~1.4 s) after retry; a restarted
+    // deadline would leave the full deadline (~2 s). Threshold sits between them.
+    expect(remaining < deadline - delay ~/ 2, isTrue,
+        reason: 'expiry must follow the ORIGINAL deadline, not a restarted one '
+            '(remaining=${remaining.inMilliseconds}ms)');
     expect(raw.attempts, 2,
         reason: 'one refused attempt + one retry; no extra replay');
     await client.close();
@@ -253,7 +277,13 @@ class _RawH2Server {
   int attempts = 0;
   final receivedRetry = Completer<void>();
 
-  _RawH2Server(this.certPem, this.keyPem);
+  /// Controlled delay before refusing the first attempt. Creates a known gap
+  /// between request start and retry submission so a test can distinguish the
+  /// original deadline expiry from a deadline restarted on retry.
+  final Duration firstAttemptDelay;
+
+  _RawH2Server(this.certPem, this.keyPem,
+      {this.firstAttemptDelay = Duration.zero});
 
   Future<int> start() async {
     final ctx = SecurityContext()
@@ -321,7 +351,16 @@ class _RawH2Server {
   void _complete(SecureSocket socket, int streamID) {
     attempts++;
     if (attempts == 1) {
-      _writeFrame(socket, 3, 0, streamID, [0, 0, 0, 7]); // RST_STREAM REFUSED
+      void refuse() {
+        try {
+          _writeFrame(socket, 3, 0, streamID, [0, 0, 0, 7]); // RST_STREAM REFUSED
+        } catch (_) {}
+      }
+      if (firstAttemptDelay > Duration.zero) {
+        Timer(firstAttemptDelay, refuse);
+      } else {
+        refuse();
+      }
     } else if (!receivedRetry.isCompleted) {
       receivedRetry.complete(); // retry received; stall (no response)
     }
