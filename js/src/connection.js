@@ -1,7 +1,7 @@
 import http2 from "node:http2";
 import { isIP } from "node:net";
 import tls from "node:tls";
-import { ApnsError, ConnectionTimeoutError, RefusedStreamError, StreamClosedBeforeReplyError } from "./errors.js";
+import { ApnsError, ConnectionTimeoutError, RefusedStreamError, ResponseTooLargeError, StreamClosedBeforeReplyError } from "./errors.js";
 /** Raised when a connection can no longer accept new streams; nothing was sent, so the client retries elsewhere. */
 export class ConnectionNotUsableError extends ApnsError {
     constructor() {
@@ -219,14 +219,29 @@ export class ApnsConnection {
             let responseHeaders;
             let streamError;
             const chunks = [];
+            const maxResponseBodyBytes = this.options.maxResponseBodyBytes ?? (1 << 20);
+            let responseBytes = 0;
+            let overflow = false;
             stream.on("response", (receivedHeaders) => {
                 responseHeaders = receivedHeaders;
             });
             stream.on("data", (chunk) => {
-                chunks.push(typeof chunk === "string" ? Buffer.from(chunk) : chunk);
+                if (overflow)
+                    return;
+                const buf = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
+                responseBytes += buf.length;
+                if (responseBytes > maxResponseBodyBytes) {
+                    // Bound response memory: reset only this stream and stop
+                    // consuming; the shared connection stays usable.
+                    overflow = true;
+                    stream.close(http2.constants.NGHTTP2_CANCEL);
+                    settle(() => reject(new ResponseTooLargeError()));
+                    return;
+                }
+                chunks.push(buf);
             });
             stream.on("end", () => {
-                if (!responseHeaders)
+                if (overflow || !responseHeaders)
                     return;
                 const response = {
                     statusCode: Number(responseHeaders[":status"]),

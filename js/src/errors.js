@@ -44,3 +44,9 @@ export class RefusedStreamError extends ApnsError {
         super("The APNs server refused the stream before processing it.");
     }
 }
+/** Raised when a reply body exceeds the configured size limit; only that stream is reset. */
+export class ResponseTooLargeError extends ApnsError {
+    constructor() {
+        super("Response body exceeds the configured size limit.");
+    }
+}

@@ -62,6 +62,7 @@ export class ApnsHttp2Client {
             connectionTimeoutMs: options.connectionTimeoutMs,
             closeAfterIdleMs: options.closeAfterIdleMs ?? DEFAULT_CLOSE_AFTER_IDLE_MS,
             gracefulShutdownTimeoutMs: options.gracefulShutdownTimeoutMs,
+            maxResponseBodyBytes: options.maxResponseBodySize,
             tokenProvider,
             socketFactory: options.socketFactory ?? (options.proxy ? httpConnectProxy(options.proxy) : undefined),
             logger: this.logger,
