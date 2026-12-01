@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:apns_kit/apns_kit.dart';
+import 'package:http2/transport.dart';
 import 'package:test/test.dart';
 
 /// Asserts Dart's wire output against the shared cross-language contract
@@ -63,5 +64,110 @@ void main() {
       final body = Uint8List.fromList(utf8.encode(jsonEncode({'reason': e['reason']})));
       expect(parseErrorBody(body).reason, e['reason']);
     }
+  });
+
+  group('shared endpoint contract', () {
+    final e = contract['endpoints'] as Map<String, Object?>;
+    const bundle = 'com.example.app';
+
+    test('notification method and path', () {
+      final n = SimpleApnsPushNotification(token: 'tok', topic: bundle, payload: '{}');
+      final h = buildNotificationHeaders(n);
+      final sn = e['sendNotification'] as Map<String, Object?>;
+      expect(h[':method'], sn['method']);
+      expect(h[':path'], '${sn['pathPrefix']}tok');
+    });
+
+    test('broadcast method, path, and routing headers', () {
+      final h = buildBroadcastHeaders(
+          ApnsBroadcastNotification(bundleId: bundle, channelId: 'chan', payload: '{}'));
+      final b = e['broadcast'] as Map<String, Object?>;
+      expect(h[':method'], b['method']);
+      expect(h[':path'], '${b['pathPrefix']}$bundle');
+      expect(h[b['channelHeader'] as String], 'chan');
+      expect(h['apns-push-type'], b['pushType']);
+    });
+
+    test('channel operation methods, paths, and routing headers', () async {
+      final caPem = File('test/certs/ca.pem').readAsStringSync();
+      final serverCert = File('test/certs/server.pem').readAsStringSync();
+      final serverKey = File('test/certs/server.key').readAsStringSync();
+      final signingKey = ApnsSigningKey.loadFromPkcs8FileSync(
+          'test/certs/AuthKey_TESTKEY123.p8', 'TEAMID1234', 'TESTKEY123');
+      final der = base64Decode(serverCert
+          .split('\n')
+          .where((l) => !l.startsWith('-----') && l.isNotEmpty)
+          .join());
+      bool pin(X509Certificate c) {
+        if (c.der.length != der.length) return false;
+        for (var i = 0; i < der.length; i++) {
+          if (c.der[i] != der[i]) return false;
+        }
+        return true;
+      }
+
+      final captured = <Map<String, String>>[];
+      final server = MockApnsServer(
+        serverCertificatePem: serverCert,
+        serverPrivateKeyPem: serverKey,
+        handlerFactory: ValidatingPushNotificationHandlerFactory(
+          deviceTokensByTopic: const {},
+          verificationKeys: [
+            MockVerificationKey(
+                ApnsVerificationKey.fromSigningKey(signingKey), [bundle]),
+          ],
+        ),
+        rawResponder: (stream, headers, payload) {
+          captured.add(headers);
+          final method = headers[':method'];
+          final path = headers[':path'] ?? '';
+          if (method == 'POST') {
+            stream.sendHeaders([
+              Header.ascii(':status', '201'),
+              Header.ascii('apns-channel-id', 'chan'),
+            ], endStream: true);
+          } else if (method == 'DELETE') {
+            stream.sendHeaders([Header.ascii(':status', '204')], endStream: true);
+          } else if (path.endsWith('/all-channels')) {
+            stream.sendHeaders([Header.ascii(':status', '200')], endStream: false);
+            stream.sendData(utf8.encode(jsonEncode({'channels': []})), endStream: true);
+          } else {
+            stream.sendHeaders([Header.ascii(':status', '200')], endStream: false);
+            stream.sendData(
+                utf8.encode(jsonEncode(
+                    {'message-storage-policy': 0, 'push-type': 'liveactivity'})),
+                endStream: true);
+          }
+        },
+      );
+      final port = await server.start();
+      final client = ApnsChannelManagementClient(ApnsHttp2ClientOptions(
+        host: 'localhost',
+        port: port,
+        signingKey: signingKey,
+        trustedServerCertificates: [caPem],
+        onBadCertificate: pin,
+        closeAfterIdle: Duration.zero,
+      ));
+      await client.createChannel(bundle, MessageStoragePolicy.noMessageStored);
+      await client.readChannel(bundle, 'chan');
+      await client.deleteChannel(bundle, 'chan');
+      await client.listChannels(bundle);
+      await client.close();
+      await server.stop();
+
+      const ops = ['createChannel', 'readChannel', 'deleteChannel', 'listChannels'];
+      expect(captured.length, ops.length);
+      for (var i = 0; i < ops.length; i++) {
+        final op = e[ops[i]] as Map<String, Object?>;
+        final h = captured[i];
+        expect(h[':method'], op['method'], reason: ops[i]);
+        expect(h[':path'], '${e['appPathPrefix']}$bundle/${op['appResource']}',
+            reason: ops[i]);
+        if (op['channelHeader'] != null) {
+          expect(h[op['channelHeader'] as String], 'chan', reason: ops[i]);
+        }
+      }
+    });
   });
 }

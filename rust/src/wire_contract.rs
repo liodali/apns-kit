@@ -105,3 +105,43 @@ fn error_reason_parsing_matches_shared_contract() {
         assert_eq!(parsed.as_deref(), Some(reason));
     }
 }
+
+#[test]
+fn endpoint_methods_paths_and_routing_headers_match_shared_contract() {
+    use crate::channel::app_path;
+    use crate::notification::{build_broadcast_headers, build_notification_headers};
+    use crate::BroadcastNotification;
+
+    let c = contract();
+    let e = &c["endpoints"];
+    let bundle = "com.example.app";
+
+    let nh = build_notification_headers(&Notification {
+        token: "tok".into(),
+        topic: bundle.into(),
+        ..Default::default()
+    });
+    assert_eq!(nh[":method"], e["sendNotification"]["method"].as_str().unwrap());
+    assert_eq!(nh[":path"], format!("{}tok", e["sendNotification"]["pathPrefix"].as_str().unwrap()));
+
+    let bh = build_broadcast_headers(&BroadcastNotification {
+        bundle_id: bundle.into(),
+        channel_id: "chan".into(),
+        payload: "{}".into(),
+        expiration: None,
+        priority: None,
+        apns_request_id: None,
+    })
+    .unwrap();
+    let b = &e["broadcast"];
+    assert_eq!(bh[":method"], b["method"].as_str().unwrap());
+    assert_eq!(bh[":path"], format!("{}{}", b["pathPrefix"].as_str().unwrap(), bundle));
+    assert_eq!(bh[b["channelHeader"].as_str().unwrap()], "chan");
+    assert_eq!(bh["apns-push-type"], b["pushType"].as_str().unwrap());
+
+    let prefix = e["appPathPrefix"].as_str().unwrap();
+    for op in ["createChannel", "readChannel", "deleteChannel", "listChannels"] {
+        let resource = e[op]["appResource"].as_str().unwrap();
+        assert_eq!(app_path(bundle, resource).unwrap(), format!("{prefix}{bundle}/{resource}"));
+    }
+}

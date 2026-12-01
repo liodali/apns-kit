@@ -34,7 +34,7 @@ function defaultPortFor(host) {
         return DEVELOPMENT_CHANNEL_MANAGEMENT_PORT;
     return 443;
 }
-function appPath(bundleId, resource) {
+export function appPath(bundleId, resource) {
     if (!bundleId || bundleId.includes("/")) {
         throw new TypeError(`Invalid bundle ID: ${bundleId}`);
     }

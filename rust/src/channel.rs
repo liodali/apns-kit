@@ -175,7 +175,7 @@ impl ChannelManagementClient {
     }
 }
 
-fn app_path(bundle_id: &str, resource: &str) -> Result<String> {
+pub(crate) fn app_path(bundle_id: &str, resource: &str) -> Result<String> {
     if bundle_id.is_empty() || bundle_id.contains('/') {
         return Err(Error::InvalidArgument(format!("invalid bundle ID {bundle_id:?}")));
     }

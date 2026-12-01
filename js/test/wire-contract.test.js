@@ -64,3 +64,33 @@ describe("shared wire contract", () => {
         }
     });
 });
+
+import { buildBroadcastHeaders } from "../src/live-activity.js";
+import { appPath } from "../src/channel-management.js";
+
+describe("shared endpoint contract", () => {
+    const e = contract.endpoints;
+    const bundle = "com.example.app";
+
+    test("notification method and path", () => {
+        const n = new SimpleApnsPushNotification("tok", bundle, "{}");
+        const h = buildNotificationHeaders(n);
+        expect(h[":method"]).toBe(e.sendNotification.method);
+        expect(h[":path"]).toBe(e.sendNotification.pathPrefix + "tok");
+    });
+
+    test("broadcast method, path, and routing headers", () => {
+        const h = buildBroadcastHeaders({ bundleId: bundle, channelId: "chan", payload: "{}" });
+        expect(h[":method"]).toBe(e.broadcast.method);
+        expect(h[":path"]).toBe(e.broadcast.pathPrefix + bundle);
+        expect(h[e.broadcast.channelHeader]).toBe("chan");
+        expect(h["apns-push-type"]).toBe(e.broadcast.pushType);
+    });
+
+    test("channel operation paths", () => {
+        for (const op of ["createChannel", "readChannel", "deleteChannel", "listChannels"]) {
+            const resource = e[op].appResource;
+            expect(appPath(bundle, resource)).toBe(`${e.appPathPrefix}${bundle}/${resource}`);
+        }
+    });
+});

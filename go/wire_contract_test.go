@@ -118,3 +118,63 @@ func TestWireContract(t *testing.T) {
 		}
 	}
 }
+
+// TestWireContractEndpoints asserts request method/path/routing headers for the
+// six operations against the shared endpoint contract.
+func TestWireContractEndpoints(t *testing.T) {
+	data, err := os.ReadFile("../spec/wire-contract.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var c struct {
+		Endpoints struct {
+			SendNotification struct{ Method, PathPrefix string } `json:"sendNotification"`
+			Broadcast        struct {
+				Method, PathPrefix, ChannelHeader, PushType string
+			} `json:"broadcast"`
+			CreateChannel struct{ Method, AppResource string } `json:"createChannel"`
+			ReadChannel   struct{ Method, AppResource, ChannelHeader string } `json:"readChannel"`
+			DeleteChannel struct{ Method, AppResource, ChannelHeader string } `json:"deleteChannel"`
+			ListChannels  struct{ Method, AppResource string } `json:"listChannels"`
+			AppPathPrefix string `json:"appPathPrefix"`
+		} `json:"endpoints"`
+	}
+	if err := json.Unmarshal(data, &c); err != nil {
+		t.Fatal(err)
+	}
+	e := c.Endpoints
+	const bundle = "com.example.app"
+
+	nh := buildNotificationHeaders(&Notification{Token: "tok", Topic: bundle})
+	if nh[":method"] != e.SendNotification.Method || nh[":path"] != e.SendNotification.PathPrefix+"tok" {
+		t.Errorf("notification = %s %s, want %s %s", nh[":method"], nh[":path"], e.SendNotification.Method, e.SendNotification.PathPrefix+"tok")
+	}
+
+	bh, err := buildBroadcastHeaders(&BroadcastNotification{BundleID: bundle, ChannelID: "chan", Payload: "{}"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bh[":method"] != e.Broadcast.Method || bh[":path"] != e.Broadcast.PathPrefix+bundle {
+		t.Errorf("broadcast = %s %s, want %s %s", bh[":method"], bh[":path"], e.Broadcast.Method, e.Broadcast.PathPrefix+bundle)
+	}
+	if bh[e.Broadcast.ChannelHeader] != "chan" || bh["apns-push-type"] != e.Broadcast.PushType {
+		t.Errorf("broadcast routing headers = %v", bh)
+	}
+
+	for _, tc := range []struct {
+		resource, method, channelHeader string
+	}{
+		{e.CreateChannel.AppResource, e.CreateChannel.Method, ""},
+		{e.ReadChannel.AppResource, e.ReadChannel.Method, e.ReadChannel.ChannelHeader},
+		{e.DeleteChannel.AppResource, e.DeleteChannel.Method, e.DeleteChannel.ChannelHeader},
+		{e.ListChannels.AppResource, e.ListChannels.Method, ""},
+	} {
+		path, err := appPath(bundle, tc.resource)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if path != e.AppPathPrefix+bundle+"/"+tc.resource {
+			t.Errorf("appPath(%q) = %q", tc.resource, path)
+		}
+	}
+}

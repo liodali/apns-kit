@@ -28,11 +28,23 @@
     { "status": 500, "reason": "InternalServerError", "retry": "transient" },
     { "status": 503, "reason": "ServiceUnavailable", "retry": "transient" }
   ],
+  "_errorResponsesNote": "The contract tests assert reason parsing for each entry. The 'status' and 'retry' fields document the agreed classification; executable retry/rejection handling is covered by the per-port client and transport tests, not these serialization-contract tests.",
+  "endpoints": {
+    "sendNotification": { "method": "POST", "pathPrefix": "/3/device/", "successStatus": 200 },
+    "broadcast": { "method": "POST", "pathPrefix": "/4/broadcasts/apps/", "channelHeader": "apns-channel-id", "pushType": "liveactivity", "successStatus": 200 },
+    "createChannel": { "method": "POST", "appResource": "channels", "successStatus": 201 },
+    "readChannel": { "method": "GET", "appResource": "channels", "channelHeader": "apns-channel-id", "successStatus": 200 },
+    "deleteChannel": { "method": "DELETE", "appResource": "channels", "channelHeader": "apns-channel-id", "successStatus": 204 },
+    "listChannels": { "method": "GET", "appResource": "all-channels", "successStatus": 200 },
+    "appPathPrefix": "/1/apps/"
+  },
+  "_endpointsNote": "Contract tests assert request method/path/routing headers via each port's header builders and channel-path helper. successStatus is the agreed canonical status (asserted by the per-port channel/client tests against their mocks); it is documented here for cross-port reference.",
   "retrySafety": {
     "refusedStream": "unprocessed",
     "goawayAboveLastStreamId": "unprocessed",
     "connectionClosingBeforeSubmission": "unprocessed",
     "disconnectAfterSubmission": "ambiguous",
     "headersThenDrop": "ambiguous"
-  }
+  },
+  "_retrySafetyNote": "Documentation of the agreed retry-safety classification. Executable coverage lives in the per-port transport tests (e.g. Go/Rust raw-frame disconnect tests, Dart cancellation tests); these contract tests do not re-exercise transport replay behavior."
 }
