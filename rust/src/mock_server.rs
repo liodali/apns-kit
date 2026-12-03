@@ -48,7 +48,12 @@ pub struct MockServerOptions {
     pub expiration_timestamps_by_device_token: HashMap<String, i64>,
     pub verification_keys: Vec<MockVerificationKey>,
     pub broadcast_channels: Vec<MockBroadcastChannel>,
+    /// Test capture hook: called with (method, path, headers) for every request.
+    pub on_request: Option<RequestHook>,
 }
+
+/// Capture hook invoked with (method, path, headers) for each received request.
+pub type RequestHook = std::sync::Arc<dyn Fn(String, String, HashMap<String, String>) + Send + Sync>;
 
 struct ServerState {
     opts: MockServerOptions,
@@ -189,6 +194,10 @@ async fn handle_request(
         .filter_map(|(k, v)| v.to_str().ok().map(|v| (k.as_str().to_lowercase(), v.to_string())))
         .collect();
     let method = parts.method.as_str().to_string();
+
+    if let Some(hook) = &state.opts.on_request {
+        hook(method.clone(), path.clone(), headers.clone());
+    }
 
     if path.starts_with("/1/apps/") {
         handle_channel(&method, &path, &headers, &body, send_response, state, has_client_cert).await;

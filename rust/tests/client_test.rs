@@ -36,6 +36,7 @@ async fn env(request_client_cert: bool, channels: Vec<MockBroadcastChannel>) -> 
         expiration_timestamps_by_device_token: expired,
         verification_keys: vec![MockVerificationKey { key: key.verification_key(), topics: vec![TOPIC.into()] }],
         broadcast_channels: channels,
+        on_request: None,
     }).await.unwrap();
 
     let addr = server.addr();

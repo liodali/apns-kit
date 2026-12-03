@@ -4,7 +4,7 @@
 //! divergence from the other ports is caught even when Rust's own mock agrees
 //! with Rust. Lives in-crate because it exercises `pub(crate)` helpers.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::{json, Value};
 
@@ -143,5 +143,75 @@ fn endpoint_methods_paths_and_routing_headers_match_shared_contract() {
     for op in ["createChannel", "readChannel", "deleteChannel", "listChannels"] {
         let resource = e[op]["appResource"].as_str().unwrap();
         assert_eq!(app_path(bundle, resource).unwrap(), format!("{prefix}{bundle}/{resource}"));
+    }
+}
+
+#[tokio::test]
+async fn captured_channel_requests_match_shared_contract() {
+    use crate::auth::SigningKey;
+    use crate::channel::{ChannelManagementClient, MessageStoragePolicy};
+    use crate::client::ClientOptions;
+    use crate::mock_server::{MockServer, MockServerOptions, MockVerificationKey};
+    use std::sync::{Arc, Mutex};
+
+    let c = contract();
+    let e = &c["endpoints"];
+    let bundle = "com.example.app";
+
+    let key = SigningKey::load_pkcs8_file("tests/certs/AuthKey_TESTKEY123.p8", "TEAMID1234", "TESTKEY123").unwrap();
+    let ca = std::fs::read("tests/certs/ca.pem").unwrap();
+
+    let captured: Arc<Mutex<Vec<(String, String, String)>>> = Arc::new(Mutex::new(Vec::new()));
+    let cap = captured.clone();
+    let server = MockServer::start(MockServerOptions {
+        server_certificate_pem: std::fs::read("tests/certs/server.pem").unwrap(),
+        server_private_key_pem: std::fs::read("tests/certs/server.key").unwrap(),
+        request_client_certificate: false,
+        client_ca_pem: vec![],
+        tls_topic: None,
+        device_tokens_by_topic: HashMap::new(),
+        expiration_timestamps_by_device_token: HashMap::new(),
+        verification_keys: vec![MockVerificationKey { key: key.verification_key(), topics: vec![bundle.into()] }],
+        broadcast_channels: vec![],
+        on_request: Some(Arc::new(move |method, path, headers| {
+            cap.lock().unwrap().push((method, path, headers.get("apns-channel-id").cloned().unwrap_or_default()));
+        })),
+    })
+    .await
+    .unwrap();
+
+    let addr = server.addr();
+    let cm = ChannelManagementClient::new(ClientOptions {
+        host: addr.ip().to_string(),
+        port: Some(addr.port()),
+        signing_key: Some(key),
+        trusted_server_certificates: vec![ca],
+        close_after_idle: Some(std::time::Duration::ZERO),
+        ..Default::default()
+    })
+    .unwrap();
+
+    let created = cm.create_channel(bundle, MessageStoragePolicy::NoMessageStored, None).await.unwrap();
+    cm.read_channel(bundle, &created.channel_id, None).await.unwrap();
+    cm.delete_channel(bundle, &created.channel_id, None).await.unwrap();
+    cm.list_channels(bundle, None).await.unwrap();
+    cm.close().await;
+    server.stop();
+
+    let got = captured.lock().unwrap();
+    let ops = ["createChannel", "readChannel", "deleteChannel", "listChannels"];
+    assert_eq!(got.len(), ops.len());
+    for (i, op) in ops.iter().enumerate() {
+        let spec = &e[op];
+        let (method, path, channel_id) = &got[i];
+        assert_eq!(method, spec["method"].as_str().unwrap(), "{op}");
+        assert_eq!(
+            path,
+            &format!("{}{}/{}", e["appPathPrefix"].as_str().unwrap(), bundle, spec["appResource"].as_str().unwrap()),
+            "{op}"
+        );
+        if spec["channelHeader"].as_str().is_some() {
+            assert!(!channel_id.is_empty(), "{op} missing channel header");
+        }
     }
 }

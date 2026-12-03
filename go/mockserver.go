@@ -79,6 +79,9 @@ type MockServerOptions struct {
 	ExpirationTimestampsByDeviceToken map[string]time.Time
 	VerificationKeys          []MockVerificationKey
 	BroadcastChannels         []MockBroadcastChannel
+	// OnRequest, when set, is called with the method, path, and headers of every
+	// received request (test capture hook for wire-contract assertions).
+	OnRequest func(method, path string, header http.Header)
 }
 
 // MockServer is an HTTP/2 server that speaks the APNs protocol and validates
@@ -143,6 +146,9 @@ type rejection struct {
 func (s *MockServer) handle(w http.ResponseWriter, r *http.Request) {
 	body, _ := io.ReadAll(r.Body)
 	path := r.URL.Path
+	if s.opts.OnRequest != nil {
+		s.opts.OnRequest(r.Method, path, r.Header)
+	}
 
 	if strings.HasPrefix(path, "/1/apps/") {
 		s.handleChannel(w, r, body)

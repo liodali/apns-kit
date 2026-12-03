@@ -1,8 +1,14 @@
 package apnskit
 
 import (
+	"context"
+	"crypto/tls"
 	"encoding/json"
+	"net"
+	"net/http"
 	"os"
+	"strconv"
+	"sync"
 	"testing"
 )
 
@@ -175,6 +181,103 @@ func TestWireContractEndpoints(t *testing.T) {
 		}
 		if path != e.AppPathPrefix+bundle+"/"+tc.resource {
 			t.Errorf("appPath(%q) = %q", tc.resource, path)
+		}
+	}
+}
+
+// TestWireContractChannelRequests captures actual channel-management requests
+// (method/path/routing headers) and asserts them against the shared contract.
+func TestWireContractChannelRequests(t *testing.T) {
+	data, err := os.ReadFile("../spec/wire-contract.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var c struct {
+		Endpoints struct {
+			CreateChannel struct{ Method, AppResource string } `json:"createChannel"`
+			ReadChannel   struct{ Method, AppResource, ChannelHeader string } `json:"readChannel"`
+			DeleteChannel struct{ Method, AppResource, ChannelHeader string } `json:"deleteChannel"`
+			ListChannels  struct{ Method, AppResource string } `json:"listChannels"`
+			AppPathPrefix string `json:"appPathPrefix"`
+		} `json:"endpoints"`
+	}
+	if err := json.Unmarshal(data, &c); err != nil {
+		t.Fatal(err)
+	}
+	e := c.Endpoints
+
+	cert, err := tls.LoadX509KeyPair("testdata/server.pem", "testdata/server.key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	caPEM, _ := os.ReadFile("testdata/ca.pem")
+	key, err := LoadSigningKeyPKCS8File("testdata/AuthKey_TESTKEY123.p8", "TEAMID1234", "TESTKEY123")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	type captured struct{ method, path, channelID string }
+	var got []captured
+	server := NewMockServer(MockServerOptions{
+		ServerCertificate: cert,
+		VerificationKeys:  []MockVerificationKey{{Key: VerificationKeyFromSigningKey(key), Topics: []string{testTopic}}},
+		OnRequest: func(method, path string, header http.Header) {
+			mu.Lock()
+			got = append(got, captured{method, path, header.Get("apns-channel-id")})
+			mu.Unlock()
+		},
+	})
+	addr, err := server.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	host, portStr, _ := net.SplitHostPort(addr)
+	port, _ := strconv.Atoi(portStr)
+	client, err := NewChannelManagementClient(ClientOptions{
+		Host: host, Port: port, SigningKey: key, TrustedServerCertificates: [][]byte{caPEM},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+
+	const bundle = "com.example.app"
+	ctx := context.Background()
+	created, err := client.CreateChannel(ctx, bundle, NoMessageStored, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.ReadChannel(ctx, bundle, created.ChannelID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.DeleteChannel(ctx, bundle, created.ChannelID, ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := client.ListChannels(ctx, bundle, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	want := []struct {
+		method, resource, channelHeader string
+	}{
+		{e.CreateChannel.Method, e.CreateChannel.AppResource, ""},
+		{e.ReadChannel.Method, e.ReadChannel.AppResource, e.ReadChannel.ChannelHeader},
+		{e.DeleteChannel.Method, e.DeleteChannel.AppResource, e.DeleteChannel.ChannelHeader},
+		{e.ListChannels.Method, e.ListChannels.AppResource, ""},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("captured %d requests, want %d", len(got), len(want))
+	}
+	for i, w := range want {
+		g := got[i]
+		if g.method != w.method || g.path != e.AppPathPrefix+bundle+"/"+w.resource {
+			t.Errorf("request %d = %s %s, want %s %s", i, g.method, g.path, w.method, e.AppPathPrefix+bundle+"/"+w.resource)
+		}
+		if w.channelHeader != "" && g.channelID == "" {
+			t.Errorf("request %d missing %s header", i, w.channelHeader)
 		}
 	}
 }

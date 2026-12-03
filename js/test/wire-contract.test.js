@@ -94,3 +94,59 @@ describe("shared endpoint contract", () => {
         }
     });
 });
+
+import { ApnsChannelManagementClient, MessageStoragePolicy } from "../src/index.js";
+import { signingKey, fixture, startServer } from "./helpers.js";
+
+describe("shared endpoint contract — captured channel requests", () => {
+    test("channel operation methods, paths, and routing headers", async () => {
+        const e = contract.endpoints;
+        const bundle = "com.example.app";
+        const captured = [];
+        const { server, port } = await startServer({
+            rawResponder: (stream, headers) => {
+                captured.push(headers);
+                const method = headers[":method"];
+                const path = headers[":path"] ?? "";
+                if (method === "POST") {
+                    stream.respond({ ":status": 201, "apns-channel-id": "chan" }, { endStream: true });
+                } else if (method === "DELETE") {
+                    stream.respond({ ":status": 204 }, { endStream: true });
+                } else if (path.endsWith("/all-channels")) {
+                    stream.respond({ ":status": 200 });
+                    stream.end(JSON.stringify({ channels: [] }));
+                } else {
+                    stream.respond({ ":status": 200 });
+                    stream.end(JSON.stringify({ "message-storage-policy": 0, "push-type": "liveactivity" }));
+                }
+            },
+        });
+        const client = new ApnsChannelManagementClient({
+            host: "localhost",
+            port,
+            signingKey,
+            trustedServerCertificates: fixture("ca.pem"),
+        });
+        try {
+            const created = await client.createChannel(bundle, { messageStoragePolicy: MessageStoragePolicy.NO_MESSAGE_STORED });
+            await client.readChannel(bundle, created.channelId);
+            await client.deleteChannel(bundle, created.channelId);
+            await client.listChannels(bundle);
+        } finally {
+            await client.close();
+            await server.shutdown();
+        }
+
+        const ops = ["createChannel", "readChannel", "deleteChannel", "listChannels"];
+        expect(captured.length).toBe(ops.length);
+        ops.forEach((op, i) => {
+            const spec = e[op];
+            const h = captured[i];
+            expect(h[":method"]).toBe(spec.method);
+            expect(h[":path"]).toBe(`${e.appPathPrefix}${bundle}/${spec.appResource}`);
+            if (spec.channelHeader) {
+                expect(h[spec.channelHeader]).toBe("chan");
+            }
+        });
+    });
+});

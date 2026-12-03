@@ -337,6 +337,7 @@ mod tests {
             expiration_timestamps_by_device_token: HashMap::new(),
             verification_keys: vec![],
             broadcast_channels: vec![],
+        on_request: None,
         })
         .await
         .unwrap()
