@@ -219,7 +219,8 @@ export class ApnsConnection {
             let responseHeaders;
             let streamError;
             const chunks = [];
-            const maxResponseBodyBytes = this.options.maxResponseBodyBytes ?? (1 << 20);
+            const configuredLimit = this.options.maxResponseBodyBytes;
+            const maxResponseBodyBytes = configuredLimit > 0 ? configuredLimit : (1 << 20);
             let responseBytes = 0;
             let overflow = false;
             stream.on("response", (receivedHeaders) => {

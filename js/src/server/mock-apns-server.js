@@ -23,10 +23,12 @@ export class MockApnsServer {
     handlerFactory;
     listener;
     generateApnsUniqueId;
+    rawResponder;
     constructor(options) {
         this.handlerFactory = options.handlerFactory ?? new AcceptAllPushNotificationHandlerFactory();
         this.listener = options.listener ?? {};
         this.generateApnsUniqueId = options.generateApnsUniqueId ?? false;
+        this.rawResponder = options.rawResponder;
         const credentials = options.serverCredentials;
         const trusted = options.trustedClientCertificates;
         this.server = http2.createSecureServer({
@@ -107,6 +109,10 @@ export class MockApnsServer {
         });
         stream.on("end", () => {
             const payload = Buffer.concat(chunks);
+            if (this.rawResponder) {
+                this.rawResponder(stream, headers, payload);
+                return;
+            }
             // Broadcasts are identified by apns-request-id (and always get an apns-unique-id); device pushes by apns-id.
             const isBroadcast = String(headers[":path"] ?? "").startsWith("/4/broadcasts/");
             const idHeader = isBroadcast ? "apns-request-id" : "apns-id";
