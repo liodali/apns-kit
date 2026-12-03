@@ -20,6 +20,7 @@ export class ApnsConnectionPool {
     closePromise;
     maxQueued;
     acquireTimeoutMs;
+    closeController = new AbortController();
     constructor(connectionFactory, capacity, metricsListener, logger, maxQueued = 0, acquireTimeoutMs = 0) {
         this.connectionFactory = connectionFactory;
         this.capacity = capacity;
@@ -77,14 +78,16 @@ export class ApnsConnectionPool {
     close() {
         if (!this.closePromise) {
             this.closed = true;
+            // Abort owned setup so a hanging connection attempt cannot block shutdown.
+            this.closeController.abort();
             for (const wake of this.pendingDelays)
                 wake();
+            // Settle waiting acquisitions immediately, not after setups drain.
+            for (const waiter of this.waiters.splice(0))
+                waiter.reject(new PoolClosedError());
             this.closePromise = (async () => {
                 await Promise.all(this.connections.map((connection) => connection.close()));
                 await Promise.allSettled([...this.pendingCreations]);
-                for (const waiter of this.waiters.splice(0)) {
-                    waiter.reject(new PoolClosedError());
-                }
             })();
         }
         return this.closePromise;
@@ -106,7 +109,7 @@ export class ApnsConnectionPool {
             }
             if (this.closed)
                 throw new PoolClosedError();
-            return this.connectionFactory();
+            return this.connectionFactory(this.closeController.signal);
         })().then((connection) => {
             this.pendingCreations.delete(creation);
             this.currentDelaySeconds = 0;

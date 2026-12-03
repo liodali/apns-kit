@@ -1,7 +1,7 @@
 import http2 from "node:http2";
 import { isIP } from "node:net";
 import tls from "node:tls";
-import { ApnsError, ConnectionTimeoutError, RefusedStreamError, ResponseTooLargeError, StreamClosedBeforeReplyError } from "./errors.js";
+import { ApnsError, ConnectionTimeoutError, PoolClosedError, RefusedStreamError, ResponseTooLargeError, StreamClosedBeforeReplyError } from "./errors.js";
 /** Raised when a connection can no longer accept new streams; nothing was sent, so the client retries elsewhere. */
 export class ConnectionNotUsableError extends ApnsError {
     constructor() {
@@ -144,25 +144,45 @@ export class ApnsConnection {
             }
             return new ApnsConnection(connectedSession, options);
         })();
-        if (!connectionTimeoutMs || connectionTimeoutMs <= 0) {
+        const signal = options.signal;
+        const hasTimeout = connectionTimeoutMs !== undefined && connectionTimeoutMs > 0;
+        if (!hasTimeout && !signal) {
             return attempt;
         }
+        const abandon = () => {
+            abandoned = true;
+            session?.destroy();
+            tlsSocket?.destroy();
+            rawSocket?.destroy();
+        };
         let timer;
-        const timeout = new Promise((_, reject) => {
-            timer = setTimeout(() => {
-                abandoned = true;
-                session?.destroy();
-                tlsSocket?.destroy();
-                rawSocket?.destroy();
-                reject(new ConnectionTimeoutError(connectionTimeoutMs));
-            }, connectionTimeoutMs);
+        let onAbort;
+        const cancel = new Promise((_, reject) => {
+            if (hasTimeout) {
+                timer = setTimeout(() => {
+                    abandon();
+                    reject(new ConnectionTimeoutError(connectionTimeoutMs));
+                }, connectionTimeoutMs);
+            }
+            if (signal) {
+                onAbort = () => {
+                    abandon();
+                    reject(new PoolClosedError());
+                };
+                if (signal.aborted)
+                    onAbort();
+                else
+                    signal.addEventListener("abort", onAbort, { once: true });
+            }
         });
         attempt.catch(() => { });
         try {
-            return await Promise.race([attempt, timeout]);
+            return await Promise.race([attempt, cancel]);
         }
         finally {
             clearTimeout(timer);
+            if (signal && onAbort)
+                signal.removeEventListener("abort", onAbort);
         }
     }
     /** `true` while the connection can accept new notifications. */

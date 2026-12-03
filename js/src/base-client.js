@@ -67,7 +67,7 @@ export class ApnsHttp2Client {
             socketFactory: options.socketFactory ?? (options.proxy ? httpConnectProxy(options.proxy) : undefined),
             logger: this.logger,
         };
-        this.pool = new ApnsConnectionPool(() => ApnsConnection.connect(connectionOptions), concurrentConnections, this.metricsListener, this.logger, options.maxQueuedRequests ?? 0, options.acquireTimeoutMs ?? 0);
+        this.pool = new ApnsConnectionPool((signal) => ApnsConnection.connect({ ...connectionOptions, signal }), concurrentConnections, this.metricsListener, this.logger, options.maxQueuedRequests ?? 0, options.acquireTimeoutMs ?? 0);
     }
     /**
      * Gracefully shuts down the client, closing all connections. Requests already sent to the server are allowed to
