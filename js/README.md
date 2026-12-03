@@ -196,6 +196,9 @@ new ApnsClient({ host, clientCredentials: { cert: certPem, key: keyPem } });
 | `signingKey` / `clientCredentials` | one required | Token or TLS authentication, never both |
 | `tokenExpirationMs` | 50 min | Lifetime of authentication tokens |
 | `concurrentConnections` | `1` | Maximum number of connections to keep open |
+| `maxQueuedRequests` | `0` (unbounded) | Bound acquisitions waiting for a connection; beyond it, requests fail with `OverloadError` |
+| `acquireTimeoutMs` | `0` (none) | Give up waiting for a connection (including cold dials) after this long; fails with `AcquireTimeoutError` |
+| `maxResponseBodySize` | `1048576` (1 MiB) | Cap the reply body read into memory; an oversized reply resets only that stream (`ResponseTooLargeError`). A non-positive value uses the default |
 | `connectionTimeoutMs` | none | Give up on connection attempts after this long |
 | `closeAfterIdleMs` | 60 000 | Close idle connections (they reopen on demand); `0` disables |
 | `gracefulShutdownTimeoutMs` | none | How long `close()` waits for in-flight notifications |
@@ -206,6 +209,25 @@ new ApnsClient({ host, clientCredentials: { cert: certPem, key: keyPem } });
 | `socketFactory` | none | `(host, port) => Promise<Duplex>` for custom transports such as SOCKS |
 | `metricsListener` | none | Hooks for sent/acknowledged/failed notifications and connection lifecycle |
 | `logger` | silent | Any `{ debug, info, warn, error }` logger, e.g. `console` or pino |
+
+### Hardening parity with the other ports
+
+The JavaScript port shares the response-memory bound and acquisition bounds
+(`maxQueuedRequests`, `acquireTimeoutMs`) with Go/Dart/Rust. Two deliberate scope
+decisions remain:
+
+- **Stream concurrency cap:** JS relies on `node:http2` enforcing the peer's
+  `SETTINGS_MAX_CONCURRENT_STREAMS`; there is no separate client-side
+  `maxConcurrentStreams` cap. Streams beyond the peer limit are queued by the
+  HTTP/2 layer rather than rejected by an admission guard.
+- **Cancellation tokens:** JS does not yet expose a per-request cancellation
+  signal (Go's `context`, Dart's `ApnsCancellation`). The response-limit path
+  resets individual streams via `RST_STREAM`, but caller-driven cancellation of
+  an in-flight request is deferred. Ambiguous delivery outcomes are never
+  auto-replayed.
+
+These are recorded as explicit decisions, not silent omissions; response limits
+and acquisition bounds alone do not constitute full hardening parity.
 
 Prefer Pushy's builder style? `ApnsClientBuilder` keeps Pushy's method names:
 

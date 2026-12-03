@@ -50,3 +50,15 @@ export class ResponseTooLargeError extends ApnsError {
         super("Response body exceeds the configured size limit.");
     }
 }
+/** Raised when the acquisition queue is full (maxQueuedRequests); the client is overloaded. */
+export class OverloadError extends ApnsError {
+    constructor() {
+        super("Too many queued requests; the client is overloaded.");
+    }
+}
+/** Raised when an acquisition waits longer than acquireTimeoutMs for a connection. */
+export class AcquireTimeoutError extends ApnsError {
+    constructor(timeoutMs) {
+        super(`Timed out after ${timeoutMs} ms waiting for a connection.`);
+    }
+}

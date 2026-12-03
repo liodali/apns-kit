@@ -1,4 +1,4 @@
-import { PoolClosedError } from "./errors.js";
+import { AcquireTimeoutError, OverloadError, PoolClosedError } from "./errors.js";
 const MIN_CONNECT_DELAY_SECONDS = 1;
 const MAX_CONNECT_DELAY_SECONDS = 60;
 /**
@@ -18,25 +18,60 @@ export class ApnsConnectionPool {
     pendingDelays = new Set();
     closed = false;
     closePromise;
-    constructor(connectionFactory, capacity, metricsListener, logger) {
+    maxQueued;
+    acquireTimeoutMs;
+    constructor(connectionFactory, capacity, metricsListener, logger, maxQueued = 0, acquireTimeoutMs = 0) {
         this.connectionFactory = connectionFactory;
         this.capacity = capacity;
         this.metricsListener = metricsListener;
         this.logger = logger;
+        this.maxQueued = maxQueued;
+        this.acquireTimeoutMs = acquireTimeoutMs;
     }
     acquire() {
         if (this.closed) {
             return Promise.reject(new PoolClosedError());
         }
         if (this.connections.length + this.pendingCreations.size < this.capacity) {
-            return this.createConnection();
+            // The acquisition deadline covers cold dials too; the creation stays
+            // pool-owned even if this caller times out.
+            return this.withAcquireTimeout(this.createConnection());
         }
         const connection = this.pickUsableConnection();
         if (connection) {
             return Promise.resolve(connection);
         }
-        // Every slot is taken by a connection still being created (or one that is closing); wait for a slot to free up.
-        return new Promise((resolve, reject) => this.waiters.push({ resolve, reject }));
+        // Bound the acquisition queue so work cannot grow without limit.
+        if (this.maxQueued > 0 && this.waiters.length >= this.maxQueued) {
+            this.metricsListener.handleAcquisitionOverload?.();
+            return Promise.reject(new OverloadError());
+        }
+        let waiter;
+        const queued = new Promise((resolve, reject) => {
+            waiter = { resolve, reject };
+            this.waiters.push(waiter);
+        });
+        if (this.acquireTimeoutMs <= 0) {
+            return queued;
+        }
+        return new Promise((resolve, reject) => {
+            const timer = setTimeout(() => {
+                const index = this.waiters.indexOf(waiter);
+                if (index !== -1)
+                    this.waiters.splice(index, 1);
+                reject(new AcquireTimeoutError(this.acquireTimeoutMs));
+            }, this.acquireTimeoutMs);
+            queued.then((c) => { clearTimeout(timer); resolve(c); }, (e) => { clearTimeout(timer); reject(e); });
+        });
+    }
+    withAcquireTimeout(promise) {
+        if (this.acquireTimeoutMs <= 0) {
+            return promise;
+        }
+        return new Promise((resolve, reject) => {
+            const timer = setTimeout(() => reject(new AcquireTimeoutError(this.acquireTimeoutMs)), this.acquireTimeoutMs);
+            promise.then((v) => { clearTimeout(timer); resolve(v); }, (e) => { clearTimeout(timer); reject(e); });
+        });
     }
     /** Closes every connection, waiting for in-flight notifications, and fails any pending acquisitions. */
     close() {
