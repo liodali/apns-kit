@@ -110,13 +110,20 @@ export class ApnsConnectionPool {
             if (this.closed)
                 throw new PoolClosedError();
             return this.connectionFactory(this.closeController.signal);
-        })().then((connection) => {
-            this.pendingCreations.delete(creation);
+        })().then(async (connection) => {
             this.currentDelaySeconds = 0;
             if (this.closed) {
-                void connection.close();
+                // Await late cleanup inside the tracked creation so pool.close()
+                // waits for it; keep the creation pending until cleanup completes.
+                try {
+                    await connection.close();
+                }
+                finally {
+                    this.pendingCreations.delete(creation);
+                }
                 throw new PoolClosedError();
             }
+            this.pendingCreations.delete(creation);
             this.connections.push(connection);
             connection.onClose(() => this.removeConnection(connection));
             this.metricsListener.handleConnectionAdded?.();

@@ -124,11 +124,17 @@ function toTlsValue(value) {
 // Validates numeric client options (parity with the other ports). Undefined
 // options use their defaults; provided values must be finite and in range.
 function validateNumericOptions(options) {
-    const nonNegative = (value, name) => {
+    // Node clamps setTimeout delays above 2^31-1 ms to 1 ms; reject such values
+    // rather than silently firing almost immediately.
+    const MAX_TIMER_MS = 2147483647;
+    const timerDuration = (value, name) => {
         if (value === undefined)
             return;
         if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
             throw new RangeError(`${name} must be a non-negative finite number.`);
+        }
+        if (value > MAX_TIMER_MS) {
+            throw new RangeError(`${name} must not exceed ${MAX_TIMER_MS} ms (Node's maximum timer delay).`);
         }
     };
     if (options.port !== undefined) {
@@ -141,10 +147,10 @@ function validateNumericOptions(options) {
             throw new RangeError("maxQueuedRequests must be a non-negative integer.");
         }
     }
-    nonNegative(options.acquireTimeoutMs, "acquireTimeoutMs");
-    nonNegative(options.connectionTimeoutMs, "connectionTimeoutMs");
-    nonNegative(options.closeAfterIdleMs, "closeAfterIdleMs");
-    nonNegative(options.gracefulShutdownTimeoutMs, "gracefulShutdownTimeoutMs");
+    timerDuration(options.acquireTimeoutMs, "acquireTimeoutMs");
+    timerDuration(options.connectionTimeoutMs, "connectionTimeoutMs");
+    timerDuration(options.closeAfterIdleMs, "closeAfterIdleMs");
+    timerDuration(options.gracefulShutdownTimeoutMs, "gracefulShutdownTimeoutMs");
     // A non-positive size falls back to the default, but it must still be a finite number.
     if (options.maxResponseBodySize !== undefined &&
         (typeof options.maxResponseBodySize !== "number" || !Number.isFinite(options.maxResponseBodySize))) {

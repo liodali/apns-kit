@@ -89,13 +89,21 @@ export class ApnsConnection {
         let abandoned = false;
         const attempt = (async () => {
             const overrides = typeof options.tlsOverrides === "function" ? await options.tlsOverrides() : (options.tlsOverrides ?? {});
+            // Cancellation may have fired during the async overrides step; do not
+            // proceed to open a socket/session after abort.
+            if (abandoned) {
+                throw new PoolClosedError();
+            }
             const tlsOptions = { ...options.tls, ...overrides, ...enforcedTlsOptions };
             if (options.socketFactory) {
                 rawSocket = await options.socketFactory(host, port);
                 if (abandoned) {
                     rawSocket.destroy();
-                    throw new ConnectionTimeoutError(connectionTimeoutMs ?? 0);
+                    throw new PoolClosedError();
                 }
+            }
+            if (abandoned) {
+                throw new PoolClosedError();
             }
             // The connection owns its TLS socket rather than letting http2.connect create one: destroying a session that is
             // still handshaking does not reliably close the underlying socket (in Node or Bun), but destroying the socket

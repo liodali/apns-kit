@@ -64,3 +64,18 @@ describe("JS numeric option validation", () => {
         void client.close();
     });
 });
+
+describe("JS timer-duration boundary", () => {
+    const MAX_TIMER_MS = 2147483647; // 2^31 - 1, Node's maximum setTimeout delay
+    test("timer durations accept the maximum and reject overflow", () => {
+        for (const name of ["acquireTimeoutMs", "connectionTimeoutMs", "closeAfterIdleMs", "gracefulShutdownTimeoutMs"]) {
+            // The maximum supported boundary is accepted.
+            const client = build({ [name]: MAX_TIMER_MS });
+            void client.close();
+            // Values above it would be clamped to ~1 ms by Node; reject them.
+            for (const bad of [MAX_TIMER_MS + 1, 2147483648, 1e12]) {
+                expect(() => build({ [name]: bad })).toThrow(RangeError);
+            }
+        }
+    });
+});
