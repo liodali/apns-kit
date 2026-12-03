@@ -32,6 +32,7 @@ export class ApnsHttp2Client {
         if (!Number.isInteger(concurrentConnections) || concurrentConnections < 1) {
             throw new RangeError("concurrentConnections must be a positive integer.");
         }
+        validateNumericOptions(options);
         this.logger = options.logger ?? noopLogger;
         this.metricsListener = options.metricsListener ?? {};
         const tlsOptions = {};
@@ -119,4 +120,38 @@ function toTlsValue(value) {
     if (Array.isArray(value))
         return value.map((item) => (typeof item === "string" ? item : Buffer.from(item)));
     return typeof value === "string" ? value : Buffer.from(value);
+}
+// Validates numeric client options (parity with the other ports). Undefined
+// options use their defaults; provided values must be finite and in range.
+function validateNumericOptions(options) {
+    const nonNegative = (value, name) => {
+        if (value === undefined)
+            return;
+        if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+            throw new RangeError(`${name} must be a non-negative finite number.`);
+        }
+    };
+    if (options.port !== undefined) {
+        if (!Number.isInteger(options.port) || options.port < 1 || options.port > 65535) {
+            throw new RangeError("port must be an integer in 1..65535.");
+        }
+    }
+    if (options.maxQueuedRequests !== undefined) {
+        if (!Number.isInteger(options.maxQueuedRequests) || options.maxQueuedRequests < 0) {
+            throw new RangeError("maxQueuedRequests must be a non-negative integer.");
+        }
+    }
+    nonNegative(options.acquireTimeoutMs, "acquireTimeoutMs");
+    nonNegative(options.connectionTimeoutMs, "connectionTimeoutMs");
+    nonNegative(options.closeAfterIdleMs, "closeAfterIdleMs");
+    nonNegative(options.gracefulShutdownTimeoutMs, "gracefulShutdownTimeoutMs");
+    // A non-positive size falls back to the default, but it must still be a finite number.
+    if (options.maxResponseBodySize !== undefined &&
+        (typeof options.maxResponseBodySize !== "number" || !Number.isFinite(options.maxResponseBodySize))) {
+        throw new RangeError("maxResponseBodySize must be a finite number.");
+    }
+    if (options.tokenExpirationMs !== undefined &&
+        (typeof options.tokenExpirationMs !== "number" || !Number.isFinite(options.tokenExpirationMs) || options.tokenExpirationMs <= 0)) {
+        throw new RangeError("tokenExpirationMs must be a positive finite number.");
+    }
 }
