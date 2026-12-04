@@ -16,7 +16,7 @@ const APS_KEY = "aps";
 const epochSeconds = (date) => Math.floor(date.getTime() / 1000);
 const localizedText = (key, args) => args !== null ? { "loc-key": key, "loc-args": [...args] } : { "loc-key": key };
 /**
- * Builds APNs payloads (JSON strings) for push notifications. A port of Pushy's `ApnsPayloadBuilder`.
+ * Builds APNs payloads (JSON strings) for push notifications. Inspired by Pushy's `ApnsPayloadBuilder`.
  *
  * @see https://developer.apple.com/documentation/usernotifications/generating-a-remote-notification
  */

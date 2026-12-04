@@ -1,6 +1,6 @@
 # apns-kit — system design
 
-Every port (JS, Dart, Go, Rust) implements the same layered design, ported from Pushy (Java). Only the transport
+Every port (JS, Dart, Go, Rust) implements the same layered design, inspired by Pushy (Java). Only the transport
 and crypto primitives differ per language; the structure, wire behavior and outcome contract are identical
 (see [`PROTOCOL.md`](PROTOCOL.md)).
 
