@@ -170,4 +170,41 @@ void main() {
       }
     });
   });
+
+  group('shared response contract', () {
+    final r = contract['responses'] as Map<String, Object?>;
+    final n = SimpleApnsPushNotification(token: 't', topic: 'x', payload: '{}');
+
+    test('accept classification and IDs', () {
+      final a = r['accept'] as Map<String, Object?>;
+      final resp = parseNotificationResponse(
+          n,
+          ApnsRawResponse(a['status'] as int, {
+            'apns-id': a['apnsId'] as String,
+            'apns-unique-id': a['apnsUniqueId'] as String,
+          }, Uint8List(0)));
+      expect(resp.accepted, isTrue);
+      expect(resp.apnsId, a['apnsId']);
+      expect(resp.apnsUniqueId, a['apnsUniqueId']);
+    });
+
+    test('unregistered reason and token-invalidation timestamp', () {
+      final u = r['unregistered'] as Map<String, Object?>;
+      final body = Uint8List.fromList(
+          utf8.encode(jsonEncode({'reason': u['reason'], 'timestamp': u['timestampMs']})));
+      final resp = parseNotificationResponse(n, ApnsRawResponse(u['status'] as int, {}, body));
+      expect(resp.accepted, isFalse);
+      expect(resp.rejectionReason, u['reason']);
+      expect(resp.tokenInvalidationTimestamp!.millisecondsSinceEpoch, u['timestampMs']);
+    });
+
+    test('badDeviceToken reason without a timestamp', () {
+      final b = r['badDeviceToken'] as Map<String, Object?>;
+      final body = Uint8List.fromList(utf8.encode(jsonEncode({'reason': b['reason']})));
+      final resp = parseNotificationResponse(n, ApnsRawResponse(b['status'] as int, {}, body));
+      expect(resp.accepted, isFalse);
+      expect(resp.rejectionReason, b['reason']);
+      expect(resp.tokenInvalidationTimestamp, isNull);
+    });
+  });
 }

@@ -281,3 +281,57 @@ func TestWireContractChannelRequests(t *testing.T) {
 		}
 	}
 }
+
+// TestWireContractResponses asserts response parsing (accept/reject, reason,
+// token-invalidation timestamp, IDs) against the shared canonical responses.
+func TestWireContractResponses(t *testing.T) {
+	data, err := os.ReadFile("../spec/wire-contract.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var c struct {
+		Responses struct {
+			Accept struct {
+				Status       int    `json:"status"`
+				Accepted     bool   `json:"accepted"`
+				ApnsID       string `json:"apnsId"`
+				ApnsUniqueID string `json:"apnsUniqueId"`
+			} `json:"accept"`
+			Unregistered struct {
+				Status      int    `json:"status"`
+				Reason      string `json:"reason"`
+				TimestampMs int64  `json:"timestampMs"`
+			} `json:"unregistered"`
+			BadDeviceToken struct {
+				Status int    `json:"status"`
+				Reason string `json:"reason"`
+			} `json:"badDeviceToken"`
+		} `json:"responses"`
+	}
+	if err := json.Unmarshal(data, &c); err != nil {
+		t.Fatal(err)
+	}
+	r := c.Responses
+	n := &Notification{Token: "t", Topic: "x"}
+
+	acc := parseNotificationResponse(n, &rawResponse{
+		statusCode: r.Accept.Status,
+		headers:    map[string]string{"apns-id": r.Accept.ApnsID, "apns-unique-id": r.Accept.ApnsUniqueID},
+	})
+	if !acc.Accepted || acc.ApnsID != r.Accept.ApnsID || acc.ApnsUniqueID != r.Accept.ApnsUniqueID {
+		t.Errorf("accept parsed = %+v", acc)
+	}
+
+	unregBody, _ := json.Marshal(map[string]any{"reason": r.Unregistered.Reason, "timestamp": r.Unregistered.TimestampMs})
+	unreg := parseNotificationResponse(n, &rawResponse{statusCode: r.Unregistered.Status, body: unregBody})
+	if unreg.Accepted || unreg.RejectionReason != r.Unregistered.Reason ||
+		unreg.TokenInvalidationTimestamp == nil || unreg.TokenInvalidationTimestamp.UnixMilli() != r.Unregistered.TimestampMs {
+		t.Errorf("unregistered parsed = %+v", unreg)
+	}
+
+	badBody, _ := json.Marshal(map[string]any{"reason": r.BadDeviceToken.Reason})
+	bad := parseNotificationResponse(n, &rawResponse{statusCode: r.BadDeviceToken.Status, body: badBody})
+	if bad.Accepted || bad.RejectionReason != r.BadDeviceToken.Reason || bad.TokenInvalidationTimestamp != nil {
+		t.Errorf("badDeviceToken parsed = %+v", bad)
+	}
+}

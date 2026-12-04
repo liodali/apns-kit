@@ -150,3 +150,47 @@ describe("shared endpoint contract — captured channel requests", () => {
         });
     });
 });
+
+import { parseNotificationResponse } from "../src/notification.js";
+
+describe("shared response contract", () => {
+    const r = contract.responses;
+    const n = new SimpleApnsPushNotification("t", "x", "{}");
+    const logger = { warn() { } };
+
+    test("accept classification and IDs", () => {
+        const a = r.accept;
+        const resp = parseNotificationResponse(n, {
+            statusCode: a.status,
+            headers: { "apns-id": a.apnsId, "apns-unique-id": a.apnsUniqueId },
+            body: Buffer.alloc(0),
+        }, logger);
+        expect(resp.accepted).toBe(true);
+        expect(resp.apnsId).toBe(a.apnsId);
+        expect(resp.apnsUniqueId).toBe(a.apnsUniqueId);
+    });
+
+    test("unregistered reason and token-invalidation timestamp", () => {
+        const u = r.unregistered;
+        const resp = parseNotificationResponse(n, {
+            statusCode: u.status,
+            headers: {},
+            body: Buffer.from(JSON.stringify({ reason: u.reason, timestamp: u.timestampMs })),
+        }, logger);
+        expect(resp.accepted).toBe(false);
+        expect(resp.rejectionReason).toBe(u.reason);
+        expect(resp.tokenInvalidationTimestamp.getTime()).toBe(u.timestampMs);
+    });
+
+    test("badDeviceToken reason without a timestamp", () => {
+        const b = r.badDeviceToken;
+        const resp = parseNotificationResponse(n, {
+            statusCode: b.status,
+            headers: {},
+            body: Buffer.from(JSON.stringify({ reason: b.reason })),
+        }, logger);
+        expect(resp.accepted).toBe(false);
+        expect(resp.rejectionReason).toBe(b.reason);
+        expect(resp.tokenInvalidationTimestamp).toBeNull();
+    });
+});

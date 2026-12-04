@@ -215,3 +215,46 @@ async fn captured_channel_requests_match_shared_contract() {
         }
     }
 }
+
+#[test]
+fn response_parsing_matches_shared_contract() {
+    use crate::notification::{parse_notification_response, RawResponse};
+    let c = contract();
+    let r = &c["responses"];
+    let n = Notification::default();
+
+    let a = &r["accept"];
+    let mut headers = HashMap::new();
+    headers.insert("apns-id".into(), a["apnsId"].as_str().unwrap().to_string());
+    headers.insert("apns-unique-id".into(), a["apnsUniqueId"].as_str().unwrap().to_string());
+    let acc = parse_notification_response(&n, &RawResponse {
+        status_code: a["status"].as_u64().unwrap() as u16,
+        headers,
+        body: vec![],
+    });
+    assert!(acc.accepted);
+    assert_eq!(acc.apns_id.as_deref(), a["apnsId"].as_str());
+    assert_eq!(acc.apns_unique_id.as_deref(), a["apnsUniqueId"].as_str());
+
+    let u = &r["unregistered"];
+    let body = serde_json::to_vec(&json!({ "reason": u["reason"], "timestamp": u["timestampMs"] })).unwrap();
+    let unreg = parse_notification_response(&n, &RawResponse {
+        status_code: u["status"].as_u64().unwrap() as u16,
+        headers: HashMap::new(),
+        body,
+    });
+    assert!(!unreg.accepted);
+    assert_eq!(unreg.rejection_reason.as_deref(), u["reason"].as_str());
+    assert_eq!(unreg.token_invalidation_timestamp, u["timestampMs"].as_i64());
+
+    let b = &r["badDeviceToken"];
+    let body2 = serde_json::to_vec(&json!({ "reason": b["reason"] })).unwrap();
+    let bad = parse_notification_response(&n, &RawResponse {
+        status_code: b["status"].as_u64().unwrap() as u16,
+        headers: HashMap::new(),
+        body: body2,
+    });
+    assert!(!bad.accepted);
+    assert_eq!(bad.rejection_reason.as_deref(), b["reason"].as_str());
+    assert_eq!(bad.token_invalidation_timestamp, None);
+}

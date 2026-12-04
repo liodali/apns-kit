@@ -39,6 +39,12 @@
     "appPathPrefix": "/1/apps/"
   },
   "_endpointsNote": "Contract tests assert request method/path/routing headers via each port's header builders and channel-path helper. successStatus is the agreed canonical status (asserted by the per-port channel/client tests against their mocks); it is documented here for cross-port reference.",
+  "responses": {
+    "accept": { "status": 200, "accepted": true, "apnsId": "11111111-1111-1111-1111-111111111111", "apnsUniqueId": "22222222-2222-2222-2222-222222222222" },
+    "unregistered": { "status": 410, "accepted": false, "reason": "Unregistered", "timestampMs": 1700000000000 },
+    "badDeviceToken": { "status": 400, "accepted": false, "reason": "BadDeviceToken", "timestampMs": null }
+  },
+  "_responsesNote": "Contract tests assert each port's response parsing: accept/reject classification, rejection reason, token-invalidation timestamp (milliseconds), and apns-id/apns-unique-id extraction. Transport-failure replay behavior (refused=unprocessed, disconnect-after-submission=ambiguous) is documented in retrySafety and exercised by the per-port transport tests.",
   "retrySafety": {
     "refusedStream": "unprocessed",
     "goawayAboveLastStreamId": "unprocessed",
