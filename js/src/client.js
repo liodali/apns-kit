@@ -38,13 +38,13 @@ export class ApnsClient extends ApnsHttp2Client {
      * are retried automatically; a `StreamClosedBeforeReplyError` means the request was submitted but no reply
      * arrived — APNs may have processed it, so resending may duplicate delivery.
      */
-    async sendNotification(notification) {
+    async sendNotification(notification, options = {}) {
         if (this.isClosed) {
             throw new ClientClosedError();
         }
         const start = performance.now();
         try {
-            const response = parseNotificationResponse(notification, await this.request(buildNotificationHeaders(notification), notification.payload, () => this.metricsListener.handleNotificationSent?.(notification.topic)), this.logger);
+            const response = parseNotificationResponse(notification, await this.request(buildNotificationHeaders(notification), notification.payload, () => this.metricsListener.handleNotificationSent?.(notification.topic), options.signal), this.logger);
             this.metricsListener.handleNotificationAcknowledged?.(response, performance.now() - start);
             return response;
         }
@@ -59,14 +59,14 @@ export class ApnsClient extends ApnsHttp2Client {
      *
      * @see https://developer.apple.com/documentation/usernotifications/sending-broadcast-push-notification-requests-to-apns
      */
-    async sendBroadcastNotification(notification) {
+    async sendBroadcastNotification(notification, options = {}) {
         if (this.isClosed) {
             throw new ClientClosedError();
         }
         const headers = buildBroadcastHeaders(notification);
         const start = performance.now();
         try {
-            const response = parseBroadcastResponse(notification, await this.request(headers, notification.payload, () => this.metricsListener.handleNotificationSent?.(notification.bundleId)));
+            const response = parseBroadcastResponse(notification, await this.request(headers, notification.payload, () => this.metricsListener.handleNotificationSent?.(notification.bundleId), options.signal));
             this.metricsListener.handleBroadcastNotificationAcknowledged?.(response, performance.now() - start);
             return response;
         }

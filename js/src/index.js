@@ -4,7 +4,7 @@ export { ApnsClientBuilder } from "./client-builder.js";
 export { ApnsChannelManagementClient, ChannelManagementError, MessageStoragePolicy, } from "./channel-management.js";
 export { LIVE_ACTIVITY_TOPIC_SUFFIX, LiveActivityPayloadBuilder, LiveActivityPushNotification, liveActivityTopic, } from "./live-activity.js";
 export { ALTERNATE_APNS_PORT, DEFAULT_APNS_PORT, DEFAULT_CLOSE_AFTER_IDLE_MS, DEFAULT_EXPIRATION_PERIOD_MS, DEFAULT_TOKEN_EXPIRATION_MS, DEVELOPMENT_APNS_HOST, DEVELOPMENT_CHANNEL_MANAGEMENT_HOST, DEVELOPMENT_CHANNEL_MANAGEMENT_PORT, PRODUCTION_APNS_HOST, PRODUCTION_CHANNEL_MANAGEMENT_HOST, PRODUCTION_CHANNEL_MANAGEMENT_PORT, } from "./constants.js";
-export { AcquireTimeoutError, ApnsError, ClientClosedError, ConnectionTimeoutError, OverloadError, PoolClosedError, RefusedStreamError, ResponseTooLargeError, StreamClosedBeforeReplyError, } from "./errors.js";
+export { AcquireTimeoutError, ApnsError, ClientClosedError, ConnectionSaturatedError, ConnectionTimeoutError, OverloadError, PoolClosedError, RefusedStreamError, RequestCancelledError, ResponseTooLargeError, StreamClosedBeforeReplyError, } from "./errors.js";
 export { DeliveryPriority, PushType, SimpleApnsPushNotification, } from "./notification.js";
 export { httpConnectProxy } from "./proxy.js";
 export { RejectionReason } from "./rejection-reason.js";

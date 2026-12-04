@@ -1,7 +1,7 @@
 import http2 from "node:http2";
 import { isIP } from "node:net";
 import tls from "node:tls";
-import { ApnsError, ConnectionTimeoutError, PoolClosedError, RefusedStreamError, ResponseTooLargeError, StreamClosedBeforeReplyError } from "./errors.js";
+import { ApnsError, ConnectionSaturatedError, ConnectionTimeoutError, PoolClosedError, RefusedStreamError, RequestCancelledError, ResponseTooLargeError, StreamClosedBeforeReplyError } from "./errors.js";
 /** Raised when a connection can no longer accept new streams; nothing was sent, so the client retries elsewhere. */
 export class ConnectionNotUsableError extends ApnsError {
     constructor() {
@@ -201,6 +201,11 @@ export class ApnsConnection {
     get inFlight() {
         return this.inFlightCount;
     }
+    /** Whether the connection can admit another stream under the client-side cap (0 = peer-only). */
+    get hasStreamCapacity() {
+        const cap = this.options.maxConcurrentStreams;
+        return !cap || cap <= 0 || this.inFlightCount < cap;
+    }
     /** Registers a listener that is called once when the connection has closed. */
     onClose(listener) {
         if (this.closed)
@@ -215,9 +220,15 @@ export class ApnsConnection {
      * @param body the request body, or `undefined` for requests without one
      * @param onWritten called once the request has been fully written to the connection
      */
-    request(headers, body, onWritten) {
+    request(headers, body, onWritten, signal) {
+        if (signal?.aborted) {
+            return Promise.reject(new RequestCancelledError(false));
+        }
         if (!this.isUsable) {
             return Promise.reject(new ConnectionNotUsableError());
+        }
+        if (!this.hasStreamCapacity) {
+            return Promise.reject(new ConnectionSaturatedError());
         }
         const { logger, tokenProvider } = this.options;
         const authenticationToken = tokenProvider?.getToken();
@@ -228,12 +239,16 @@ export class ApnsConnection {
         this.inFlightCount++;
         return new Promise((resolve, reject) => {
             let settled = false;
+            let onAbort;
             const settle = (complete) => {
                 if (settled)
                     return;
                 settled = true;
+                if (signal && onAbort)
+                    signal.removeEventListener("abort", onAbort);
                 this.inFlightCount--;
                 this.armIdleTimer();
+                this.onCapacityReleased?.();
                 complete();
             };
             let stream;
@@ -243,6 +258,18 @@ export class ApnsConnection {
             catch (error) {
                 settle(() => reject(this.isUsable ? error : new ConnectionNotUsableError()));
                 return;
+            }
+            // The stream exists: the request may reach APNs. A later cancellation
+            // resets only this stream and reports delivery as unknown.
+            if (signal) {
+                onAbort = () => {
+                    stream.close(http2.constants.NGHTTP2_CANCEL);
+                    settle(() => reject(new RequestCancelledError(true)));
+                };
+                if (signal.aborted)
+                    onAbort();
+                else
+                    signal.addEventListener("abort", onAbort, { once: true });
             }
             let responseHeaders;
             let streamError;

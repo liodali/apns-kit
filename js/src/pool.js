@@ -1,4 +1,4 @@
-import { AcquireTimeoutError, OverloadError, PoolClosedError } from "./errors.js";
+import { AcquireTimeoutError, OverloadError, PoolClosedError, RequestCancelledError } from "./errors.js";
 const MIN_CONNECT_DELAY_SECONDS = 1;
 const MAX_CONNECT_DELAY_SECONDS = 60;
 /**
@@ -29,14 +29,17 @@ export class ApnsConnectionPool {
         this.maxQueued = maxQueued;
         this.acquireTimeoutMs = acquireTimeoutMs;
     }
-    acquire() {
+    acquire(signal) {
         if (this.closed) {
             return Promise.reject(new PoolClosedError());
         }
+        if (signal?.aborted) {
+            return Promise.reject(new RequestCancelledError(false));
+        }
         if (this.connections.length + this.pendingCreations.size < this.capacity) {
             // The acquisition deadline covers cold dials too; the creation stays
-            // pool-owned even if this caller times out.
-            return this.withAcquireTimeout(this.createConnection());
+            // pool-owned even if this caller times out or cancels.
+            return this.withAcquireTimeout(this.createConnection(), signal);
         }
         const connection = this.pickUsableConnection();
         if (connection) {
@@ -52,26 +55,63 @@ export class ApnsConnectionPool {
             waiter = { resolve, reject };
             this.waiters.push(waiter);
         });
-        if (this.acquireTimeoutMs <= 0) {
-            return queued;
-        }
         return new Promise((resolve, reject) => {
-            const timer = setTimeout(() => {
+            let timer;
+            let onAbort;
+            const removeWaiter = () => {
                 const index = this.waiters.indexOf(waiter);
                 if (index !== -1)
                     this.waiters.splice(index, 1);
-                reject(new AcquireTimeoutError(this.acquireTimeoutMs));
-            }, this.acquireTimeoutMs);
-            queued.then((c) => { clearTimeout(timer); resolve(c); }, (e) => { clearTimeout(timer); reject(e); });
+            };
+            const cleanup = () => {
+                clearTimeout(timer);
+                if (signal && onAbort)
+                    signal.removeEventListener("abort", onAbort);
+            };
+            if (this.acquireTimeoutMs > 0) {
+                timer = setTimeout(() => {
+                    removeWaiter();
+                    cleanup();
+                    reject(new AcquireTimeoutError(this.acquireTimeoutMs));
+                }, this.acquireTimeoutMs);
+            }
+            if (signal) {
+                onAbort = () => {
+                    removeWaiter();
+                    cleanup();
+                    reject(new RequestCancelledError(false));
+                };
+                if (signal.aborted)
+                    onAbort();
+                else
+                    signal.addEventListener("abort", onAbort, { once: true });
+            }
+            queued.then((c) => { cleanup(); resolve(c); }, (e) => { cleanup(); reject(e); });
         });
     }
-    withAcquireTimeout(promise) {
-        if (this.acquireTimeoutMs <= 0) {
+    withAcquireTimeout(promise, signal) {
+        if (this.acquireTimeoutMs <= 0 && !signal) {
             return promise;
         }
         return new Promise((resolve, reject) => {
-            const timer = setTimeout(() => reject(new AcquireTimeoutError(this.acquireTimeoutMs)), this.acquireTimeoutMs);
-            promise.then((v) => { clearTimeout(timer); resolve(v); }, (e) => { clearTimeout(timer); reject(e); });
+            let timer;
+            let onAbort;
+            const cleanup = () => {
+                clearTimeout(timer);
+                if (signal && onAbort)
+                    signal.removeEventListener("abort", onAbort);
+            };
+            if (this.acquireTimeoutMs > 0) {
+                timer = setTimeout(() => { cleanup(); reject(new AcquireTimeoutError(this.acquireTimeoutMs)); }, this.acquireTimeoutMs);
+            }
+            if (signal) {
+                onAbort = () => { cleanup(); reject(new RequestCancelledError(false)); };
+                if (signal.aborted)
+                    onAbort();
+                else
+                    signal.addEventListener("abort", onAbort, { once: true });
+            }
+            promise.then((v) => { cleanup(); resolve(v); }, (e) => { cleanup(); reject(e); });
         });
     }
     /** Closes every connection, waiting for in-flight notifications, and fails any pending acquisitions. */
@@ -126,6 +166,7 @@ export class ApnsConnectionPool {
             this.pendingCreations.delete(creation);
             this.connections.push(connection);
             connection.onClose(() => this.removeConnection(connection));
+            connection.onCapacityReleased = () => this.serveWaiters();
             this.metricsListener.handleConnectionAdded?.();
             this.logger.debug("Created APNs connection.");
             this.serveWaiters();
@@ -147,7 +188,9 @@ export class ApnsConnectionPool {
     pickUsableConnection() {
         let best;
         for (const connection of this.connections) {
-            if (connection.isUsable && (best === undefined || connection.inFlight < best.inFlight)) {
+            // Capacity-aware: never select a healthy but saturated connection.
+            if (connection.isUsable && connection.hasStreamCapacity &&
+                (best === undefined || connection.inFlight < best.inFlight)) {
                 best = connection;
             }
         }

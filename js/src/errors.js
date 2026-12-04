@@ -62,3 +62,18 @@ export class AcquireTimeoutError extends ApnsError {
         super(`Timed out after ${timeoutMs} ms waiting for a connection.`);
     }
 }
+/** Raised when a caller aborts a request via its AbortSignal. `deliveryUnknown` is true if the request may have
+ * reached APNs before cancellation (submitted), so resending may duplicate delivery. */
+export class RequestCancelledError extends ApnsError {
+    deliveryUnknown;
+    constructor(deliveryUnknown = false) {
+        super("The request was cancelled by the caller.");
+        this.deliveryUnknown = deliveryUnknown;
+    }
+}
+/** Raised when a healthy connection is at its client-side stream cap; the pool uses another connection. */
+export class ConnectionSaturatedError extends ApnsError {
+    constructor() {
+        super("Connection is at its concurrent-stream capacity.");
+    }
+}

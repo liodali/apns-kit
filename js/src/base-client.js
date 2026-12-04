@@ -1,7 +1,7 @@
 import { AuthenticationTokenProvider } from "./auth/token-provider.js";
 import { ApnsConnection, ConnectionNotUsableError, } from "./connection.js";
 import { DEFAULT_CLOSE_AFTER_IDLE_MS, DEFAULT_TOKEN_EXPIRATION_MS } from "./constants.js";
-import { ClientClosedError, PoolClosedError, RefusedStreamError } from "./errors.js";
+import { ClientClosedError, ConnectionSaturatedError, PoolClosedError, RefusedStreamError, RequestCancelledError } from "./errors.js";
 import { noopLogger } from "./logger.js";
 import { ApnsConnectionPool } from "./pool.js";
 import { httpConnectProxy } from "./proxy.js";
@@ -64,6 +64,7 @@ export class ApnsHttp2Client {
             closeAfterIdleMs: options.closeAfterIdleMs ?? DEFAULT_CLOSE_AFTER_IDLE_MS,
             gracefulShutdownTimeoutMs: options.gracefulShutdownTimeoutMs,
             maxResponseBodyBytes: options.maxResponseBodySize,
+            maxConcurrentStreams: options.maxConcurrentStreams,
             tokenProvider,
             socketFactory: options.socketFactory ?? (options.proxy ? httpConnectProxy(options.proxy) : undefined),
             logger: this.logger,
@@ -90,19 +91,34 @@ export class ApnsHttp2Client {
      * Sends a request on a pooled connection, retrying (on another connection if need be) when the server did not
      * process it. Rejects with {@link ClientClosedError} once the client is closed.
      */
-    async request(headers, body, onWritten) {
+    async request(headers, body, onWritten, signal) {
         if (this.closed) {
             throw new ClientClosedError();
         }
+        if (signal?.aborted) {
+            throw new RequestCancelledError(false);
+        }
         try {
             for (let attempt = 0;; attempt++) {
-                const connection = await this.pool.acquire();
+                const connection = await this.pool.acquire(signal);
                 try {
-                    return await connection.request(headers, body, onWritten);
+                    return await connection.request(headers, body, onWritten, signal);
                 }
                 catch (error) {
+                    if (error instanceof RequestCancelledError) {
+                        throw error;
+                    }
+                    if (error instanceof ConnectionSaturatedError) {
+                        // Healthy but full: re-acquire so the pool waits for capacity
+                        // or uses another connection. No retry-budget consumption, no
+                        // replay; bounded by the caller's signal.
+                        if (signal?.aborted)
+                            throw new RequestCancelledError(false);
+                        attempt--;
+                        continue;
+                    }
                     const unprocessed = error instanceof RefusedStreamError || error instanceof ConnectionNotUsableError;
-                    if (unprocessed && !this.closed && attempt < MAX_RETRIES_FOR_UNPROCESSED_REQUESTS) {
+                    if (unprocessed && !this.closed && !signal?.aborted && attempt < MAX_RETRIES_FOR_UNPROCESSED_REQUESTS) {
                         this.logger.debug("Request was not processed by the server; retrying.", error);
                         continue;
                     }
@@ -145,6 +161,11 @@ function validateNumericOptions(options) {
     if (options.maxQueuedRequests !== undefined) {
         if (!Number.isInteger(options.maxQueuedRequests) || options.maxQueuedRequests < 0) {
             throw new RangeError("maxQueuedRequests must be a non-negative integer.");
+        }
+    }
+    if (options.maxConcurrentStreams !== undefined) {
+        if (!Number.isInteger(options.maxConcurrentStreams) || options.maxConcurrentStreams < 0) {
+            throw new RangeError("maxConcurrentStreams must be a non-negative integer.");
         }
     }
     timerDuration(options.acquireTimeoutMs, "acquireTimeoutMs");
