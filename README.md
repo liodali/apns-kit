@@ -15,10 +15,15 @@ stack and expect identical behavior.
 
 | Port | Folder | Package | Status |
 | --- | --- | --- | --- |
-| JavaScript (Bun / Node.js) | [`js/`](js/) | `apns-kit` | ✅ Reference port — 57 Bun + 12 Node tests |
-| Dart / Flutter | [`dart/`](dart/) | `apns_kit` | ✅ Full parity — 53 tests (token + certificate auth) |
-| Go | [`go/`](go/) | `apnskit` | ✅ Full parity — 41 tests |
-| Rust | [`rust/`](rust/) | `apns-kit` | ✅ Full parity — 40 tests, clippy-clean |
+| JavaScript (Bun / Node.js) | [`js/`](js/) | `apns-kit` | ✅ Reference port — 85 Bun tests + Node 18–24 e2e |
+| Dart / Flutter | [`dart/`](dart/) | `apns_kit` | ✅ 100 tests (token + certificate auth) |
+| Go | [`go/`](go/) | `apnskit` | ✅ 71 tests, race-clean |
+| Rust | [`rust/`](rust/) | `apns-kit` | ✅ 73 tests, clippy-clean |
+
+All four ports share the core feature set below and a common wire contract
+(`spec/wire-contract.json`). Hardening is not yet identical across ports: JS has
+response-memory and acquisition bounds but defers caller-driven cancellation and a
+client-side stream cap (see [`js/README.md`](js/README.md#hardening-parity-with-the-other-ports)).
 
 ## What every port implements
 
@@ -51,8 +56,8 @@ port):
 - One shared auth token per client (avoids `TooManyProviderTokenUpdates`), standard JWS (P1363) signatures, and
   customizable TLS / certificate rotation (Pushy issue [#951](https://github.com/jchambers/pushy/issues/951)).
 
-See [`spec/PROTOCOL.md`](spec/PROTOCOL.md) for the language-agnostic wire behavior every port must match, and
-[`js/docs/PUSHY_ANALYSIS.md`](js/docs/PUSHY_ANALYSIS.md) for a deep dive into how Pushy works.
+See [`spec/PROTOCOL.md`](spec/PROTOCOL.md) for the language-agnostic wire behavior every port must match.
+(A deeper Pushy analysis note is kept locally under `js/docs/`, which is gitignored.)
 
 ## Repository layout
 
@@ -69,9 +74,11 @@ apns-kit/
 
 ## Examples
 
-Every port ships runnable examples — a plain alert push, a Live Activity update/broadcast, and channel management.
-See [`examples/README.md`](examples/README.md) for the shared environment variables and per-port run commands. They
-talk to the real gateway, so bring your own `.p8` key; credentials are gitignored.
+Runnable example scaffolding (a plain alert push, a Live Activity update/broadcast, and channel management) is kept
+**locally** under each port's `examples/` folder and the top-level `examples/` guide; these paths are gitignored by
+repo policy, so they are not part of the published packages. The published libraries ship the client, payload
+builders, and mock server; see each port's README for usage snippets. Examples talk to the real gateway, so bring
+your own `.p8` key; credentials are gitignored.
 
 ## Tests
 

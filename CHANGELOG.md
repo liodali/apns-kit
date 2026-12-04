@@ -23,8 +23,32 @@
 - `scripts/generate-test-fixtures.sh` regenerates the synthetic TLS/signing-key test fixtures for all four ports.
 - Rust `socket_factory` option (parity with Go/Dart/JS): open the raw pre-TLS socket through a proxy or a custom DNS
   resolver for restricted networks (the Pushy #1121 use case).
+- **Bounded load + admission (Go/Dart/Rust).** Atomic per-connection stream admission; capacity-aware pool selection
+  that distinguishes a healthy saturated connection from a dead one (`ErrStreamSaturated` /
+  `ConnectionSaturatedError` / `Error::StreamSaturated`); bounded acquisition queues (`maxQueuedRequests` →
+  overload) and acquisition deadlines (`acquireTimeout`) covering cold dials; configurable response-body size limit
+  (default 1 MiB) and active-stream cap.
+- **Dart cancellation.** `ApnsCancellation` (per-request signal + `.after` deadline) threaded through acquisition and
+  the request; stream-only reset on cancellation; typed `ApnsExpiration` (omit / deliver-once / at) with legacy
+  compatibility; `copyWith` with unambiguous nullable clearing (including priority).
+- **Payload ownership + model invariants.** Specialized Live Activity builders snapshot caller collections (incl.
+  nested); Go `cloneJSONValue` preserves nil-vs-empty for all JSON-compatible kinds; build maps are independent
+  snapshots; send-boundary enforcement of Live Activity priority + topic suffix with checked conversions
+  (`ToNotificationChecked` / `to_notification_checked`).
+- **Shared cross-language wire contract.** `spec/wire-contract.json` plus per-port contract tests (Go, Dart, Rust,
+  JS) asserting header constants, payload facts, expiration, error-reason parsing, and endpoint request
+  method/path/routing headers (captured channel requests). This is serialization + endpoint-request consistency
+  coverage, not full APNs conformance.
+- **JavaScript hardening.** Response-body size limit (`maxResponseBodySize`, resets only the oversized stream);
+  acquisition bounds (`maxQueuedRequests` → `OverloadError`, `acquireTimeoutMs` → `AcquireTimeoutError`); shutdown
+  settlement that aborts owned setup and settles waiters promptly; abort-safe connection setup; awaited late
+  connection cleanup; numeric-option validation (incl. Node timer-duration bounds). Caller-driven cancellation and a
+  client-side stream cap are deferred (documented in `js/README.md`).
+- **Root CI.** `.github/workflows/ci.yml` runs all four ports' suites + static checks (Go vet/race, Rust clippy,
+  Dart analyze, Bun) and a Node 18/20/22/24 e2e matrix, plus a repeated concurrency lane.
 
 ### Security / repository hygiene
 - Test fixtures and real credentials (`*.p8`, `*.p12`, `*.key`, `*.pem`, `.env*`) are gitignored; regenerate test
   fixtures with the script above instead of committing them.
-- Only `README.md` and `CHANGELOG.md` markdown files are tracked; internal notes/specs stay local.
+- Tracked markdown is `README.md`, `CHANGELOG.md`, and `spec/*.md`; other internal notes and review docs stay local.
+  Example scaffolding (`examples/`, per-port `examples/`) is gitignored and not part of the published packages.

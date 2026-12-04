@@ -36,7 +36,7 @@ Test certificates live in `test/certs/` and are gitignored. Regenerate them (and
 
 ## Status / runtime notes
 
-All 53 tests pass: payload builders, Live Activity validation, ES256 sign/verify (incl. DER interop), token provider,
+All 100 tests pass: payload builders, Live Activity validation, ES256 sign/verify (incl. DER interop), token provider,
 and end-to-end sends against the mock server (accept/reject, `Unregistered` timestamps, oversized payloads,
 multiplexing, **token- and certificate-based auth**, broadcasts, channel CRUD).
 

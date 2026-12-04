@@ -61,7 +61,7 @@ cargo test
 cargo clippy --all-targets
 ```
 
-37 tests (clippy-clean) cover the payload builders (incl. `filter-criteria`), Live Activity validation, ES256
+73 tests (clippy-clean) cover the payload builders (incl. `filter-criteria`), Live Activity validation, ES256
 sign/verify with DER interop, the token provider, and end-to-end sends against the mock server (accept/reject,
 `Unregistered` timestamps, oversized payloads, multiplexing, certificate auth, broadcasts, channel CRUD). Test
 certificates are in `tests/certs/`.
