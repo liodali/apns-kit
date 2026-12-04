@@ -21,9 +21,9 @@ stack and expect identical behavior.
 | Rust | [`rust/`](rust/) | `apns-kit` | ✅ 73 tests, clippy-clean |
 
 All four ports share the core feature set below and a common wire contract
-(`spec/wire-contract.json`). Hardening is not yet identical across ports: JS has
-response-memory and acquisition bounds but defers caller-driven cancellation and a
-client-side stream cap (see [`js/README.md`](js/README.md#hardening-parity-with-the-other-ports)).
+(`spec/wire-contract.json`), including bounded load (response-memory, acquisition,
+and stream caps) and caller-driven cancellation. See each port's README for
+API-specific shapes (e.g. JS `AbortSignal`, Go `context`, Dart `ApnsCancellation`).
 
 ## What every port implements
 

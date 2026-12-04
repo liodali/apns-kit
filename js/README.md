@@ -198,6 +198,7 @@ new ApnsClient({ host, clientCredentials: { cert: certPem, key: keyPem } });
 | `concurrentConnections` | `1` | Maximum number of connections to keep open |
 | `maxQueuedRequests` | `0` (unbounded) | Bound acquisitions waiting for a connection; beyond it, requests fail with `OverloadError` |
 | `acquireTimeoutMs` | `0` (none) | Give up waiting for a connection (including cold dials) after this long; fails with `AcquireTimeoutError` |
+| `maxConcurrentStreams` | `0` (peer-only) | Client-side cap on concurrent in-flight streams per connection; a saturated connection spills to another or waits |
 | `maxResponseBodySize` | `1048576` (1 MiB) | Cap the reply body read into memory; an oversized reply resets only that stream (`ResponseTooLargeError`). A non-positive value uses the default |
 | `connectionTimeoutMs` | none | Give up on connection attempts after this long |
 | `closeAfterIdleMs` | 60 000 | Close idle connections (they reopen on demand); `0` disables |
@@ -212,22 +213,23 @@ new ApnsClient({ host, clientCredentials: { cert: certPem, key: keyPem } });
 
 ### Hardening parity with the other ports
 
-The JavaScript port shares the response-memory bound and acquisition bounds
-(`maxQueuedRequests`, `acquireTimeoutMs`) with Go/Dart/Rust. Two deliberate scope
-decisions remain:
+The JavaScript port matches Go/Dart/Rust on the core bounded-load and cancellation
+behavior:
 
-- **Stream concurrency cap:** JS relies on `node:http2` enforcing the peer's
-  `SETTINGS_MAX_CONCURRENT_STREAMS`; there is no separate client-side
-  `maxConcurrentStreams` cap. Streams beyond the peer limit are queued by the
-  HTTP/2 layer rather than rejected by an admission guard.
-- **Cancellation tokens:** JS does not yet expose a per-request cancellation
-  signal (Go's `context`, Dart's `ApnsCancellation`). The response-limit path
-  resets individual streams via `RST_STREAM`, but caller-driven cancellation of
-  an in-flight request is deferred. Ambiguous delivery outcomes are never
-  auto-replayed.
-
-These are recorded as explicit decisions, not silent omissions; response limits
-and acquisition bounds alone do not constitute full hardening parity.
+- **Response-memory bound:** `maxResponseBodySize` (default 1 MiB); an oversized
+  reply resets only that stream (`ResponseTooLargeError`).
+- **Acquisition bounds:** `maxQueuedRequests` (→ `OverloadError`) and
+  `acquireTimeoutMs` (→ `AcquireTimeoutError`, covering cold dials).
+- **Client-side stream cap:** `maxConcurrentStreams` (0 = rely on the peer's
+  `SETTINGS_MAX_CONCURRENT_STREAMS`). A saturated connection spills to another or
+  waits; waiters wake when a stream completes.
+- **Caller-driven cancellation:** `sendNotification` / `sendBroadcastNotification`
+  accept `{ signal }` (an `AbortSignal`). Cancelling before submission fails with
+  `RequestCancelledError` (`deliveryUnknown: false`); cancelling a submitted request
+  resets only that stream and reports `deliveryUnknown: true`. Ambiguous delivery
+  outcomes are never auto-replayed.
+- **Shutdown:** `close()` aborts owned setup, settles waiting acquisitions promptly,
+  and awaits late connection cleanup.
 
 Prefer Pushy's builder style? `ApnsClientBuilder` keeps Pushy's method names:
 
