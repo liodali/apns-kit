@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { ApnsClient, RequestCancelledError, SimpleApnsPushNotification } from "../src/index.js";
+import { join } from "node:path";
+import { ApnsClient, ApnsChannelManagementClient, RequestCancelledError, SimpleApnsPushNotification } from "../src/index.js";
 import { DEVICE_TOKEN, fixture, signingKey, startServer, TOPIC } from "./helpers.js";
 
 const delay = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -87,6 +88,48 @@ describe("JS caller-driven cancellation", () => {
         await client.close();
         await server.shutdown();
     });
+
+    // Bun's HTTP/2 server cannot send RST_STREAM error codes, so the refusing
+    // server runs under Node (like the existing refused-stream retry test).
+    test.skipIf(Bun.which("node") === null)("refused first attempt then stalled retry uses the original signal", async () => {
+        const child = Bun.spawn(["node", join(import.meta.dir, "support/refuse-stall-server.mjs"), join(import.meta.dir, "fixtures")], {
+            stdin: "pipe", stdout: "pipe",
+        });
+        const decoder = new TextDecoder();
+        const reader = child.stdout.getReader();
+        let buffer = "";
+        const nextLine = async () => {
+            for (;;) {
+                const nl = buffer.indexOf("\n");
+                if (nl !== -1) {
+                    const line = buffer.slice(0, nl);
+                    buffer = buffer.slice(nl + 1);
+                    return line;
+                }
+                const { value, done } = await reader.read();
+                if (done)
+                    throw new Error("server stdout closed");
+                buffer += decoder.decode(value, { stream: true });
+            }
+        };
+        const port = Number((await nextLine()).trim());
+        const client = new ApnsClient(clientOpts(port));
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 500); // the original deadline
+        const pending = client.sendNotification(notif(), { signal: controller.signal });
+        pending.catch(() => { });
+        expect((await nextLine()).trim()).toBe("retry-received"); // retry submitted after refusal
+        expect(controller.signal.aborted).toBe(false); // original signal survived the refusal
+        const err = await pending.catch((e) => e); // the original deadline cancels the retry
+        clearTimeout(timer);
+        expect(err).toBeInstanceOf(RequestCancelledError);
+        expect(err.deliveryUnknown).toBe(true);
+        reader.releaseLock();
+        child.stdin.end();
+        child.kill();
+        await client.close();
+        await child.exited;
+    });
 });
 
 describe("JS client-side stream admission cap", () => {
@@ -129,6 +172,39 @@ describe("JS client-side stream admission cap", () => {
         release();
         expect((await f1).accepted).toBe(true);
         expect((await f2).accepted).toBe(true);
+        await client.close();
+        await server.shutdown();
+    });
+});
+
+describe("JS channel-management cancellation", () => {
+    test("createChannel forwards the signal (pre- and post-submission)", async () => {
+        let resolveReceived;
+        const received = new Promise((r) => { resolveReceived = r; });
+        const { server, port } = await startServer({
+            rawResponder: (stream, headers) => {
+                resolveReceived();
+                // stall: never respond
+            },
+        });
+        const client = new ApnsChannelManagementClient(clientOpts(port));
+        // Pre-submission: an already-aborted signal fails before sending.
+        const aborted = new AbortController();
+        aborted.abort();
+        const preErr = await client
+            .createChannel("com.example.app", { messageStoragePolicy: 0, signal: aborted.signal })
+            .catch((e) => e);
+        expect(preErr).toBeInstanceOf(RequestCancelledError);
+        expect(preErr.deliveryUnknown).toBe(false);
+        // Post-submission: cancelling a submitted create resets the stream.
+        const controller = new AbortController();
+        const pending = client.createChannel("com.example.app", { messageStoragePolicy: 0, signal: controller.signal });
+        pending.catch(() => { });
+        await received;
+        controller.abort();
+        const postErr = await pending.catch((e) => e);
+        expect(postErr).toBeInstanceOf(RequestCancelledError);
+        expect(postErr.deliveryUnknown).toBe(true);
         await client.close();
         await server.shutdown();
     });

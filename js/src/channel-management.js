@@ -91,7 +91,7 @@ export class ApnsChannelManagementClient extends ApnsHttp2Client {
     }
     async send(headers, options, body, expectedStatus) {
         const requestHeaders = options.apnsRequestId ? { ...headers, "apns-request-id": options.apnsRequestId } : headers;
-        const response = await this.request(requestHeaders, body);
+        const response = await this.request(requestHeaders, body, undefined, options.signal);
         if (response.statusCode !== expectedStatus) {
             throw new ChannelManagementError(response.statusCode, parseErrorBody(response.body).reason, headerValue(response.headers, "apns-request-id"));
         }
