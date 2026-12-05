@@ -224,10 +224,11 @@ behavior:
   `SETTINGS_MAX_CONCURRENT_STREAMS`). A saturated connection spills to another or
   waits; waiters wake when a stream completes.
 - **Caller-driven cancellation:** `sendNotification` / `sendBroadcastNotification`
-  accept `{ signal }` (an `AbortSignal`). Cancelling before submission fails with
-  `RequestCancelledError` (`deliveryUnknown: false`); cancelling a submitted request
-  resets only that stream and reports `deliveryUnknown: true`. Ambiguous delivery
-  outcomes are never auto-replayed.
+  and the channel-management methods accept `{ signal }` (an `AbortSignal`).
+  Cancelling before submission fails with `RequestCancelledError`
+  (`deliveryUnknown: false`); cancelling a submitted request resets only that stream
+  and reports `deliveryUnknown: true`. Ambiguous delivery outcomes are never
+  auto-replayed.
 - **Shutdown:** `close()` aborts owned setup, settles waiting acquisitions promptly,
   and awaits late connection cleanup.
 
