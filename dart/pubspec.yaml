@@ -1,8 +1,8 @@
 name: apns_kit
 description: >-
   An HTTP/2 client for the Apple Push Notification service (APNs) with first-class
-  Live Activities support, broadcast push and channel management. A Dart port of
-  apns-kit (design inspired by Pushy; not a fork).
+  Live Activities support, broadcast push and channel management. The Dart
+  implementation of apns-kit (design inspired by Pushy; not a fork).
 version: 0.1.0
 repository: https://github.com/liodali/apns-kit
 publish_to: none
