@@ -10,6 +10,13 @@ import 'package:test/test.dart';
 /// (spec/wire-contract.json), catching divergence from the other ports even when
 /// Dart's own mock agrees with Dart (endpoint review recommendation 4).
 void main() {
+  // In the repository, spec/ exists and the fixture must be present and valid (a
+  // missing/corrupt file fails). In a published package (no spec/ dir), these
+  // repository-level conformance checks skip rather than fail.
+  if (!Directory('../spec').existsSync()) {
+    test('shared wire contract (skipped: no repository spec/ fixture)', () {});
+    return;
+  }
   final contract =
       jsonDecode(File('../spec/wire-contract.json').readAsStringSync())
           as Map<String, Object?>;

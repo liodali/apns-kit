@@ -5,7 +5,6 @@ description: >-
   implementation of apns-kit (design inspired by Pushy; not a fork).
 version: 0.1.0
 repository: https://github.com/liodali/apns-kit
-publish_to: none
 
 environment:
   sdk: ^3.6.0

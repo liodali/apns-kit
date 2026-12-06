@@ -2,9 +2,13 @@
 name = "apns-kit"
 version = "0.1.0"
 edition = "2021"
-description = "An HTTP/2 Apple Push Notification service (APNs) client with Live Activities, broadcast push and channel management. The Rust port of apns-kit (design inspired by Pushy; not a fork)."
+description = "An HTTP/2 Apple Push Notification service (APNs) client with Live Activities, broadcast push and channel management. The Rust implementation of apns-kit (design inspired by Pushy; not a fork)."
 license = "MIT"
 repository = "https://github.com/liodali/apns-kit"
+readme = "README.md"
+# Integration tests require repository-only TLS fixtures (tests/certs/, gitignored)
+# and the shared spec/ fixture; they run in repo CI, not in the published crate.
+exclude = ["tests"]
 
 [dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync"] }

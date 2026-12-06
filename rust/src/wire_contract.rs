@@ -12,12 +12,19 @@ use crate::live_activity::LIVE_ACTIVITY_TOPIC_SUFFIX;
 use crate::notification::{build_notification_headers, parse_error_body};
 use crate::{DeliveryPriority, Expiration, Notification, PayloadBuilder, PushType};
 
-/// Loads the shared cross-language fixture. Returns `None` when the fixture is
-/// absent (e.g. when running tests from the published crate, which does not ship
-/// the repository's `spec/` directory), so contract tests skip rather than fail.
+/// Loads the shared cross-language fixture.
+///
+/// In the repository the `spec/` directory exists, so the fixture MUST be present
+/// and valid — a missing or corrupt file fails the tests rather than silently
+/// skipping. Only when `spec/` is absent (running tests from the published crate,
+/// which does not ship the repository's `spec/` directory) do the tests skip.
 fn contract() -> Option<Value> {
-    let data = std::fs::read_to_string("../spec/wire-contract.json").ok()?;
-    serde_json::from_str(&data).ok()
+    if !std::path::Path::new("../spec").exists() {
+        return None;
+    }
+    let data = std::fs::read_to_string("../spec/wire-contract.json")
+        .expect("spec/wire-contract.json must exist when spec/ is present");
+    Some(serde_json::from_str(&data).expect("spec/wire-contract.json must be valid JSON"))
 }
 
 #[test]
