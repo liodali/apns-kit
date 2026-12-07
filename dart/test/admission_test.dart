@@ -6,11 +6,17 @@ import 'dart:typed_data';
 import 'package:apns_kit/apns_kit.dart';
 import 'package:http2/transport.dart';
 import 'package:test/test.dart';
+import 'cert_guard.dart';
 
 /// B1/B2/B3: stream admission, capacity-aware pooling, and oversized-stream
 /// cleanup. Uses the mock server's rawResponder hook to control exactly when
 /// replies are sent and how many streams are active at once.
 void main() {
+  if (!certsAvailable()) {
+    test('fixture-dependent tests', () {},
+        skip: 'test/certs/ fixtures are not shipped in the published package');
+    return;
+  }
   final caPem = File('test/certs/ca.pem').readAsStringSync();
   final serverCert = File('test/certs/server.pem').readAsStringSync();
   final serverKey = File('test/certs/server.key').readAsStringSync();

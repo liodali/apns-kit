@@ -312,6 +312,19 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
+    /// Repo runs REQUIRE the TLS fixtures (fail if missing); only the published
+    /// crate (which excludes `tests/`) skips these fixture-dependent regressions.
+    /// Returns true to run the test, false to skip (artifact context).
+    fn certs_present_or_skip() -> bool {
+        if std::path::Path::new("tests/certs/server.pem").exists() {
+            return true;
+        }
+        if !std::path::Path::new("tests").exists() {
+            return false; // published crate: tests/ excluded, reduced testing
+        }
+        panic!("tests/certs/server.pem missing; run scripts/generate-test-fixtures.sh");
+    }
+
     fn tls_config() -> Arc<rustls::ClientConfig> {
         let ca = std::fs::read("tests/certs/ca.pem").unwrap();
         let mut roots = rustls::RootCertStore::empty();
@@ -367,7 +380,7 @@ mod tests {
     /// more than one dial pending nor establish more than one connection.
     #[tokio::test]
     async fn hard_capacity_limits_concurrent_dials() {
-        if !std::path::Path::new("tests/certs/server.pem").exists() { return; } // skip without repo fixtures (published crate)
+        if !certs_present_or_skip() { return; }
         let server = start_server().await;
         let opts = opts_for(&server);
         let concurrent = Arc::new(AtomicUsize::new(0));
@@ -437,7 +450,7 @@ mod tests {
     /// it has been idle past the threshold.
     #[tokio::test]
     async fn active_stream_survives_idle_eviction() {
-        if !std::path::Path::new("tests/certs/server.pem").exists() { return; } // skip without repo fixtures (published crate)
+        if !certs_present_or_skip() { return; }
         let server = start_server().await;
         let opts = opts_for(&server);
         let conn = Arc::new(Connection::connect(&opts).await.unwrap());
@@ -467,7 +480,7 @@ mod tests {
     /// drain before terminating.
     #[tokio::test]
     async fn graceful_close_drains_active_request() {
-        if !std::path::Path::new("tests/certs/server.pem").exists() { return; } // skip without repo fixtures (published crate)
+        if !certs_present_or_skip() { return; }
         let server = start_server().await;
         let opts = opts_with(&server, Duration::ZERO, Some(Duration::from_secs(5)));
         let conn = Arc::new(Connection::connect(&opts).await.unwrap());
@@ -489,7 +502,7 @@ mod tests {
     /// never completes.
     #[tokio::test]
     async fn graceful_close_forces_termination_at_deadline() {
-        if !std::path::Path::new("tests/certs/server.pem").exists() { return; } // skip without repo fixtures (published crate)
+        if !certs_present_or_skip() { return; }
         let server = start_server().await;
         let opts = opts_with(&server, Duration::ZERO, Some(Duration::from_millis(200)));
         let conn = Connection::connect(&opts).await.unwrap();
@@ -507,7 +520,7 @@ mod tests {
     /// R5: an idle connection expires without requiring new traffic.
     #[tokio::test]
     async fn idle_connection_expires_without_traffic() {
-        if !std::path::Path::new("tests/certs/server.pem").exists() { return; } // skip without repo fixtures (published crate)
+        if !certs_present_or_skip() { return; }
         let server = start_server().await;
         let opts = opts_with(&server, Duration::from_millis(100), None);
         let conn = Connection::connect(&opts).await.unwrap();
@@ -573,7 +586,7 @@ mod tests {
     /// (in-flight) request, even after the idle period elapses.
     #[tokio::test]
     async fn idle_task_does_not_abort_admitted_request() {
-        if !std::path::Path::new("tests/certs/server.pem").exists() { return; } // skip without repo fixtures (published crate)
+        if !certs_present_or_skip() { return; }
         let server = start_server().await;
         let opts = opts_with(&server, Duration::from_millis(100), None);
         let conn = Connection::connect(&opts).await.unwrap();
@@ -604,7 +617,7 @@ mod tests {
     /// F3: once closing wins, no new request is admitted.
     #[tokio::test]
     async fn closing_connection_rejects_admission() {
-        if !std::path::Path::new("tests/certs/server.pem").exists() { return; } // skip without repo fixtures (published crate)
+        if !certs_present_or_skip() { return; }
         let server = start_server().await;
         let opts = opts_for(&server);
         let conn = Connection::connect(&opts).await.unwrap();
@@ -618,7 +631,7 @@ mod tests {
     /// request even when it is past the idle threshold.
     #[tokio::test]
     async fn pool_eviction_preserves_admitted_request() {
-        if !std::path::Path::new("tests/certs/server.pem").exists() { return; } // skip without repo fixtures (published crate)
+        if !certs_present_or_skip() { return; }
         let server = start_server().await;
         let opts = opts_for(&server);
         let conn = Connection::connect(&opts).await.unwrap();
@@ -633,7 +646,7 @@ mod tests {
     /// X1: a connection at its client-side stream cap rejects new admission.
     #[tokio::test]
     async fn stream_cap_rejects_admission_when_full() {
-        if !std::path::Path::new("tests/certs/server.pem").exists() { return; } // skip without repo fixtures (published crate)
+        if !certs_present_or_skip() { return; }
         let server = start_server().await;
         let addr = server.addr();
         let opts = ConnectionOptions {
@@ -662,7 +675,7 @@ mod tests {
     /// submission.
     #[tokio::test]
     async fn pool_eviction_then_admission_rejects() {
-        if !std::path::Path::new("tests/certs/server.pem").exists() { return; } // skip without repo fixtures (published crate)
+        if !certs_present_or_skip() { return; }
         let server = start_server().await;
         let opts = opts_for(&server);
         let conn = Connection::connect(&opts).await.unwrap();
@@ -701,7 +714,7 @@ mod tests {
     /// when capacity is released — not fail or exhaust retries.
     #[tokio::test]
     async fn saturated_connection_waits_for_capacity() {
-        if !std::path::Path::new("tests/certs/server.pem").exists() { return; } // skip without repo fixtures (published crate)
+        if !certs_present_or_skip() { return; }
         let server = start_server().await;
         let pool = Arc::new(pool_with_opts(opts_streams(&server, 1), 1, 0));
         let conn = pool.acquire().await.unwrap();
@@ -720,7 +733,7 @@ mod tests {
     /// B2: the pool uses spare capacity on a second connection.
     #[tokio::test]
     async fn spare_capacity_on_second_connection() {
-        if !std::path::Path::new("tests/certs/server.pem").exists() { return; } // skip without repo fixtures (published crate)
+        if !certs_present_or_skip() { return; }
         let server = start_server().await;
         let pool = Arc::new(pool_with_opts(opts_streams(&server, 1), 2, 0));
         let c1 = pool.acquire().await.unwrap();
@@ -742,7 +755,7 @@ mod tests {
     /// B2: an all-full pool with a bounded queue returns an explicit overload.
     #[tokio::test]
     async fn all_full_pool_overload() {
-        if !std::path::Path::new("tests/certs/server.pem").exists() { return; } // skip without repo fixtures (published crate)
+        if !certs_present_or_skip() { return; }
         let server = start_server().await;
         let pool = Arc::new(pool_with_opts(opts_streams(&server, 1), 1, 1));
         let conn = pool.acquire().await.unwrap();

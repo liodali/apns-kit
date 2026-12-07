@@ -8,6 +8,7 @@ import 'package:apns_kit/src/connection.dart';
 import 'package:apns_kit/src/pool.dart';
 import 'package:http2/transport.dart';
 import 'package:test/test.dart';
+import 'cert_guard.dart';
 
 class _Metrics extends ApnsClientMetricsListener {
   int added = 0, removed = 0, sent = 0;
@@ -20,6 +21,11 @@ class _Metrics extends ApnsClientMetricsListener {
 }
 
 void main() {
+  if (!certsAvailable()) {
+    test('fixture-dependent tests', () {},
+        skip: 'test/certs/ fixtures are not shipped in the published package');
+    return;
+  }
   final caPem = File('test/certs/ca.pem').readAsStringSync();
   final serverCert = File('test/certs/server.pem').readAsStringSync();
   final serverKey = File('test/certs/server.key').readAsStringSync();

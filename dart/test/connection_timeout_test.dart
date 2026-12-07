@@ -6,8 +6,14 @@ import 'package:apns_kit/apns_kit.dart';
 import 'package:apns_kit/src/connection.dart';
 import 'package:apns_kit/src/pool.dart';
 import 'package:test/test.dart';
+import 'cert_guard.dart';
 
 void main() {
+  if (!certsAvailable()) {
+    test('fixture-dependent tests', () {},
+        skip: 'test/certs/ fixtures are not shipped in the published package');
+    return;
+  }
   // D1: a setup that times out after TLS but before the peer's first SETTINGS
   // must destroy the late socket promptly, not retain it waiting for SETTINGS
   // that never arrive.

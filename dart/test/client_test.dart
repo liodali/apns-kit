@@ -3,8 +3,14 @@ import 'dart:io';
 
 import 'package:apns_kit/apns_kit.dart';
 import 'package:test/test.dart';
+import 'cert_guard.dart';
 
 void main() {
+  if (!certsAvailable()) {
+    test('fixture-dependent tests', () {},
+        skip: 'test/certs/ fixtures are not shipped in the published package');
+    return;
+  }
   final caPem = File('test/certs/ca.pem').readAsStringSync();
   final serverCert = File('test/certs/server.pem').readAsStringSync();
   final serverKey = File('test/certs/server.key').readAsStringSync();

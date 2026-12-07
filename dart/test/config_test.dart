@@ -4,8 +4,14 @@ import 'package:apns_kit/apns_kit.dart';
 import 'package:apns_kit/src/connection.dart';
 import 'package:apns_kit/src/pool.dart';
 import 'package:test/test.dart';
+import 'cert_guard.dart';
 
 void main() {
+  if (!certsAvailable()) {
+    test('fixture-dependent tests', () {},
+        skip: 'test/certs/ fixtures are not shipped in the published package');
+    return;
+  }
   final signingKey = ApnsSigningKey.loadFromPkcs8FileSync(
       'test/certs/AuthKey_TESTKEY123.p8', 'TEAMID1234', 'TESTKEY123');
 

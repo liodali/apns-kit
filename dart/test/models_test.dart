@@ -3,8 +3,14 @@ import 'dart:io';
 
 import 'package:apns_kit/apns_kit.dart';
 import 'package:test/test.dart';
+import 'cert_guard.dart';
 
 void main() {
+  if (!certsAvailable()) {
+    test('fixture-dependent tests', () {},
+        skip: 'test/certs/ fixtures are not shipped in the published package');
+    return;
+  }
   // M5: payload builders snapshot caller-owned collections so later mutation
   // cannot change the payload.
   test('payload snapshots caller data', () {
