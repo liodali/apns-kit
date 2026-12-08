@@ -124,3 +124,46 @@ jobs:
           for i in 1 2 3; do
             dart test test/cancellation_test.dart test/admission_test.dart --concurrency=4 --timeout=60s
           done
+
+  artifacts:
+    name: Package artifacts (reduced, no repo fixtures)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.26"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: dart-lang/setup-dart@v1
+      # Deliberately DO NOT generate fixtures: prove the published artifacts work
+      # standalone with reduced coverage (fixture-dependent tests skip).
+      - name: JS — pack, extract, import smoke
+        working-directory: js
+        run: |
+          mkdir -p /tmp/artifacts
+          npm pack --pack-destination /tmp/artifacts
+          mkdir -p /tmp/js-artifact
+          tar xzf /tmp/artifacts/apns-kit-*.tgz -C /tmp/js-artifact
+          node -e "import('/tmp/js-artifact/package/src/index.js').then(m=>{if(typeof m.ApnsClient!=='function'||typeof m.RequestCancelledError!=='function')process.exit(1);console.log('JS artifact import OK')}).catch(e=>{console.error(e);process.exit(1)})"
+      - name: Rust — package, extract, reduced test
+        working-directory: rust
+        run: |
+          cargo package --allow-dirty
+          mkdir -p /tmp/rust-artifact
+          tar xzf target/package/apns-kit-*.crate -C /tmp/rust-artifact
+          cd /tmp/rust-artifact/apns-kit-*
+          cargo test
+      - name: Go — consumer module builds against the package
+        run: |
+          mkdir -p /tmp/go-consumer && cd /tmp/go-consumer
+          printf 'module consumer\ngo 1.26\nrequire github.com/liodali/apns-kit/go v0.0.0\nreplace github.com/liodali/apns-kit/go => %s/go\n' "$GITHUB_WORKSPACE" > go.mod
+          printf 'package main\nimport ("fmt"; apns "github.com/liodali/apns-kit/go")\nfunc main(){ fmt.Println("Go consumer OK:", apns.NewPayloadBuilder().SetAlertBody("hi").Build() != "") }\n' > main.go
+          go mod tidy && go run .
+      - name: Dart — validate publish file set
+        working-directory: dart
+        run: |
+          dart pub get
+          dart pub publish --dry-run
