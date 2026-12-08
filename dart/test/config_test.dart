@@ -7,25 +7,26 @@ import 'package:test/test.dart';
 import 'cert_guard.dart';
 
 void main() {
-  if (!certsAvailable()) {
-    test('fixture-dependent tests', () {},
-        skip: 'test/certs/ fixtures are not shipped in the published package');
-    return;
-  }
-  final signingKey = ApnsSigningKey.loadFromPkcs8FileSync(
-      'test/certs/AuthKey_TESTKEY123.p8', 'TEAMID1234', 'TESTKEY123');
-
-  group('configuration validation (X6)', () {
-    test('rejects invalid ports', () {
-      for (final port in [0, -1, 70000]) {
-        expect(
-          () => ApnsClient(ApnsHttp2ClientOptions(
-              host: 'localhost', port: port, signingKey: signingKey)),
-          throwsA(isA<ArgumentError>()),
-        );
-      }
+  // The configuration-validation group needs the signing-key fixture; the jitter
+  // and admission-bounds groups below are fixture-independent and always run.
+  if (certsAvailable()) {
+    final signingKey = ApnsSigningKey.loadFromPkcs8FileSync(
+        'test/certs/AuthKey_TESTKEY123.p8', 'TEAMID1234', 'TESTKEY123');
+    group('configuration validation (X6)', () {
+      test('rejects invalid ports', () {
+        for (final port in [0, -1, 70000]) {
+          expect(
+            () => ApnsClient(ApnsHttp2ClientOptions(
+                host: 'localhost', port: port, signingKey: signingKey)),
+            throwsA(isA<ArgumentError>()),
+          );
+        }
+      });
     });
-  });
+  } else {
+    test('configuration validation (X6)', () {},
+        skip: 'test/certs/ fixtures are not shipped in the published package');
+  }
 
   group('reconnect jitter (X2)', () {
     test('stays within [d/2, d]', () {

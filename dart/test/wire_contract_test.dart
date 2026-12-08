@@ -14,7 +14,8 @@ void main() {
   // missing/corrupt file fails). In a published package (no spec/ dir), these
   // repository-level conformance checks skip rather than fail.
   if (!Directory('../spec').existsSync()) {
-    test('shared wire contract (skipped: no repository spec/ fixture)', () {});
+    test('shared wire contract', () {},
+        skip: 'repository spec/wire-contract.json fixture is not shipped in the published package');
     return;
   }
   final contract =

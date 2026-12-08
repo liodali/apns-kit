@@ -6,11 +6,6 @@ import 'package:test/test.dart';
 import 'cert_guard.dart';
 
 void main() {
-  if (!certsAvailable()) {
-    test('fixture-dependent tests', () {},
-        skip: 'test/certs/ fixtures are not shipped in the published package');
-    return;
-  }
   // M5: payload builders snapshot caller-owned collections so later mutation
   // cannot change the payload.
   test('payload snapshots caller data', () {
@@ -33,7 +28,9 @@ void main() {
     expect((aps['content-state'] as Map)['count'], 1);
   });
 
-  // X1: a reply body exceeding maxResponseBodySize is rejected.
+  // X1: a reply body exceeding maxResponseBodySize is rejected. This group needs
+  // the TLS fixtures; pure model tests above/below still run in artifact checks.
+  if (certsAvailable()) {
   group('response body limit', () {
     final caPem = File('test/certs/ca.pem').readAsStringSync();
     final serverCert = File('test/certs/server.pem').readAsStringSync();
@@ -90,6 +87,10 @@ void main() {
       await server.stop();
     });
   });
+  } else {
+    test('response body limit', () {},
+        skip: 'test/certs/ fixtures are not shipped in the published package');
+  }
 
   group('Live Activity builder ownership (B4)', () {
     test('snapshots content-state, attributes, custom, and localized args', () {
