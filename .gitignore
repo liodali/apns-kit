@@ -39,6 +39,10 @@ package-lock.json
 !CHANGELOG.md
 !spec/*.md
 examples
+# Track only the shared example guide; keep local example scaffolding ignored.
+!/examples/
+/examples/*
+!/examples/README.md
 .plan
 .claude
 testdata
