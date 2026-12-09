@@ -10,24 +10,31 @@ Runnable examples for every port. Each one talks to the **real** APNs gateway, s
 
 ## Plan: four notification servers + one SwiftUI app
 
-**Status: planned, not implemented.** Build a small end-to-end demo under
-`examples/servers-notification-apns/`: four interchangeable HTTP servers using the
-JavaScript, Dart, Go, and Rust apns-kit packages, plus **one shared native SwiftUI
-app**. Use delivery progress to demonstrate standard notifications and Live
-Activities on the Lock Screen / Dynamic Island.
+**Status: planned, not implemented.** Build two sibling examples:
+
+- **`examples/example-app/`** — one simple native SwiftUI iOS app and its Live
+  Activity widget extension, shared by all four backends.
+- **`examples/servers-notification-apns/`** — four interchangeable HTTP servers
+  using the JavaScript, Dart, Go, and Rust apns-kit packages.
+
+Use delivery progress to demonstrate standard notifications and Live Activities
+on the Lock Screen / Dynamic Island. The app selects a backend URL; it is not
+nested inside a server project and does not need a separate version per language.
 
 ```text
-examples/servers-notification-apns/
-├── README.md                 # setup, run commands, device walkthrough, troubleshooting
-├── contract/                 # shared HTTP examples and ActivityKit payload fixtures
-├── javascript/               # plain JavaScript, Node.js / Bun; no TypeScript
-├── dart/                     # small Dart HTTP server
-├── go/                       # small Go HTTP server
-├── rust/                     # small Rust HTTP server
-└── ios/
-    ├── NotificationDemo/     # SwiftUI app, notification registration and delegate
-    ├── LiveActivityWidget/   # WidgetKit extension: Lock Screen + Dynamic Island
-    └── README.md             # Xcode signing, capabilities, device setup
+examples/
+├── README.md                         # this plan and cross-port example guide
+├── example-app/                      # simple native SwiftUI iOS app
+│   ├── README.md                     # Xcode signing, capabilities, device setup
+│   ├── NotificationDemo/             # SwiftUI app, registration and delegate
+│   └── LiveActivityWidget/            # WidgetKit: Lock Screen + Dynamic Island
+└── servers-notification-apns/
+    ├── README.md                     # setup, run commands, troubleshooting
+    ├── contract/                     # shared HTTP and ActivityKit payload fixtures
+    ├── javascript/                   # plain JavaScript, Node.js / Bun; no TypeScript
+    ├── dart/                         # small Dart HTTP server
+    ├── go/                           # small Go HTTP server
+    └── rust/                         # small Rust HTTP server
 ```
 
 ### Scope and constraints
@@ -39,7 +46,8 @@ examples/servers-notification-apns/
   service required. Use bounded in-memory registrations with expiry; a backend
   restart requires registration again. Bind to loopback by default and document
   explicit LAN exposure for physical-device testing.
-- **One iOS app:** configurable backend URL, permission/registration status, last
+- **One simple SwiftUI app in `examples/example-app/`:** configurable backend URL,
+  permission/registration status, last
   notification, delivery progress, and buttons to register, send an alert, start,
   update, and end a Live Activity. Share one `ActivityAttributes` / `ContentState`
   model between the app and widget extension.
@@ -72,7 +80,8 @@ examples/servers-notification-apns/
 ### Shared demo HTTP contract
 
 All four servers expose these versioned routes. Define identifiers, token kinds,
-validation, JSON errors, and example requests in `contract/`.
+validation, JSON errors, and example requests in
+`examples/servers-notification-apns/contract/`; the app implements this same contract.
 
 | Route | Purpose |
 | --- | --- |
@@ -94,7 +103,8 @@ errors without exposing credentials or full tokens.
 ### Implementation and acceptance checklist
 
 - [ ] **1. Make sources distributable:** narrow the root `examples` ignore rule to
-  track this guide and the new demo's source, fixtures, Xcode project, and
+  track this guide, `examples/example-app/`, and `examples/servers-notification-apns/`
+  source, fixtures, Xcode project, and
   `.env.example` files. Keep real credentials, local config, Xcode user state,
   and build products ignored. Do not broadly unignore existing local examples.
 - [ ] **2. Specify the contract:** registration/token kinds, request/response JSON,
