@@ -37,6 +37,7 @@ async fn env(request_client_cert: bool, channels: Vec<MockBroadcastChannel>) -> 
         verification_keys: vec![MockVerificationKey { key: key.verification_key(), topics: vec![TOPIC.into()] }],
         broadcast_channels: channels,
         on_request: None,
+        accept_all: false,
     }).await.unwrap();
 
     let addr = server.addr();
@@ -379,4 +380,44 @@ async fn live_activity_send_boundary_full_invariants() {
 
     client.close().await;
     e.server.stop();
+}
+
+// accept_all is an additive demo/benchmark option: it accepts any well-formed
+// notification without token-registration or provider-token validation, while
+// keeping structural checks. It defaults to false (strict validation).
+#[tokio::test]
+async fn mock_accept_all_accepts_unregistered_token() {
+    let server_pem = std::fs::read("tests/certs/server.pem").unwrap();
+    let server_key = std::fs::read("tests/certs/server.key").unwrap();
+    let ca = std::fs::read("tests/certs/ca.pem").unwrap();
+    let key = SigningKey::load_pkcs8_file("tests/certs/AuthKey_TESTKEY123.p8", "TEAMID1234", "TESTKEY123").unwrap();
+    let server = MockServer::start(MockServerOptions {
+        server_certificate_pem: server_pem,
+        server_private_key_pem: server_key,
+        accept_all: true,
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let addr = server.addr();
+    let client = Client::new(ClientOptions {
+        host: addr.ip().to_string(),
+        port: Some(addr.port()),
+        signing_key: Some(key),
+        trusted_server_certificates: vec![ca],
+        close_after_idle: Some(Duration::ZERO),
+        ..Default::default()
+    })
+    .unwrap();
+    let n = Notification {
+        token: "f".repeat(64),
+        topic: TOPIC.into(),
+        push_type: Some(PushType::Alert),
+        payload: r#"{"aps":{"alert":"hi"}}"#.into(),
+        ..Default::default()
+    };
+    let resp = client.send_notification(&n).await.unwrap();
+    assert!(resp.accepted, "accept_all should accept an arbitrary token: {:?}", resp.rejection_reason);
+    client.close().await;
+    server.stop();
 }

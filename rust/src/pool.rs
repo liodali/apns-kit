@@ -351,6 +351,7 @@ mod tests {
             verification_keys: vec![],
             broadcast_channels: vec![],
         on_request: None,
+            accept_all: false,
         })
         .await
         .unwrap()

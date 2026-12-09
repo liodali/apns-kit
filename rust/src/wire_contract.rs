@@ -186,6 +186,7 @@ async fn captured_channel_requests_match_shared_contract() {
         on_request: Some(Arc::new(move |method, path, headers| {
             cap.lock().unwrap().push((method, path, headers.get("apns-channel-id").cloned().unwrap_or_default()));
         })),
+        accept_all: false,
     })
     .await
     .unwrap();

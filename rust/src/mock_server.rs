@@ -50,6 +50,9 @@ pub struct MockServerOptions {
     pub broadcast_channels: Vec<MockBroadcastChannel>,
     /// Test capture hook: called with (method, path, headers) for every request.
     pub on_request: Option<RequestHook>,
+    /// Accept any well-formed notification without token-registration or provider
+    /// token validation. Intended for demos/benchmarks, not protocol conformance.
+    pub accept_all: bool,
 }
 
 /// Capture hook invoked with (method, path, headers) for each received request.
@@ -330,6 +333,12 @@ async fn validate_notification(
         return Some(("BadPath".into(), None));
     };
     if !is_device_token(device_token) { return Some(("BadDeviceToken".into(), None)); }
+    if state.opts.accept_all {
+        if body.is_empty() { return Some(("PayloadEmpty".into(), None)); }
+        let max = if headers.get("apns-push-type").map(|s| s.as_str()) == Some("voip") { 5120 } else { 4096 };
+        if body.len() > max { return Some(("PayloadTooLarge".into(), None)); }
+        return None;
+    }
     if let Some(ts) = state.opts.expiration_timestamps_by_device_token.get(device_token) {
         return Some(("Unregistered".into(), Some(*ts)));
     }

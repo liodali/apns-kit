@@ -82,6 +82,9 @@ type MockServerOptions struct {
 	// OnRequest, when set, is called with the method, path, and headers of every
 	// received request (test capture hook for wire-contract assertions).
 	OnRequest func(method, path string, header http.Header)
+	// AcceptAll accepts any well-formed notification without token-registration or
+	// provider-token validation. Intended for demos/benchmarks, not conformance.
+	AcceptAll bool
 }
 
 // MockServer is an HTTP/2 server that speaks the APNs protocol and validates
@@ -291,6 +294,19 @@ func (s *MockServer) validateNotification(r *http.Request, path string, body []b
 	deviceToken := strings.TrimPrefix(path, apnsPathPrefix)
 	if !deviceTokenPattern.MatchString(deviceToken) {
 		return &rejection{reason: "BadDeviceToken"}
+	}
+	if s.opts.AcceptAll {
+		if len(body) == 0 {
+			return &rejection{reason: "PayloadEmpty"}
+		}
+		max := maxPayloadSize
+		if pushType == string(PushTypeVoIP) {
+			max = maxVoIPPayloadSize
+		}
+		if len(body) > max {
+			return &rejection{reason: "PayloadTooLarge"}
+		}
+		return nil
 	}
 	if ts, ok := s.opts.ExpirationTimestampsByDeviceToken[deviceToken]; ok {
 		return &rejection{reason: "Unregistered", timestamp: &ts}
