@@ -34,6 +34,8 @@ export class ChannelManagementError extends ApnsError {
 export interface ChannelManagementRequestOptions {
   /** A canonical UUID identifying the request; APNs generates one when omitted. */
   apnsRequestId?: string | undefined;
+  /** Cancels the request; see `RequestCancelledError.deliveryUnknown`. */
+  signal?: AbortSignal | undefined;
 }
 
 export interface CreatedChannel {
@@ -169,7 +171,7 @@ export class ApnsChannelManagementClient extends ApnsHttp2Client {
     expectedStatus: number,
   ): Promise<ApnsRawResponse> {
     const requestHeaders = options.apnsRequestId ? { ...headers, "apns-request-id": options.apnsRequestId } : headers;
-    const response = await this.request(requestHeaders, body);
+    const response = await this.request(requestHeaders, body, undefined, options.signal);
 
     if (response.statusCode !== expectedStatus) {
       throw new ChannelManagementError(

@@ -11,6 +11,7 @@ import {
   LiveActivityPayloadBuilder,
   LiveActivityPushNotification,
   MessageStoragePolicy,
+  RequestCancelledError,
   liveActivityTopic,
   type ApnsClientMetricsListener,
   type BroadcastNotificationResponse,
@@ -381,6 +382,27 @@ describe("ApnsChannelManagementClient", () => {
     expect(error).toBeInstanceOf(ChannelManagementError);
     expect(error).toMatchObject({ statusCode: 400, reason: "ChannelNotRegistered" });
     expect((error as ChannelManagementError).apnsRequestId).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
+  test("forwards the cancellation signal (pre-submission abort)", async () => {
+    const fake = await startChannelManagementServer({ cert: fixture("server.pem"), key: fixture("server.key") });
+    cleanups.push(() => fake.close());
+    const client = track(
+      new ApnsChannelManagementClient({
+        host: "localhost",
+        port: fake.port,
+        signingKey,
+        trustedServerCertificates: fixture("ca.pem"),
+      }),
+    );
+    const controller = new AbortController();
+    controller.abort();
+    const err = await client
+      .createChannel(TOPIC, { messageStoragePolicy: MessageStoragePolicy.NO_MESSAGE_STORED, signal: controller.signal })
+      .then(() => null, (e) => e);
+    expect(err).toBeInstanceOf(RequestCancelledError);
+    expect((err as RequestCancelledError).deliveryUnknown).toBe(false);
+    expect(fake.requests.length).toBe(0);
   });
 });
 

@@ -74,6 +74,14 @@ describe("ApnsPayloadBuilder", () => {
     expect(aps(new ApnsPayloadBuilder().setUrlArguments(null))["url-args"]).toBeUndefined();
   });
 
+  test("writes filter-criteria for Focus filtering", () => {
+    expect(aps(new ApnsPayloadBuilder().setFilterCriteria("work-related"))["filter-criteria"]).toBe("work-related");
+    expect(aps(new ApnsPayloadBuilder().setFilterCriteria({ "focus-mode": "work" }))["filter-criteria"]).toEqual({
+      "focus-mode": "work",
+    });
+    expect(aps(new ApnsPayloadBuilder().setFilterCriteria(null))["filter-criteria"]).toBeUndefined();
+  });
+
   test("writes critical alert sounds and validates the volume", () => {
     expect(aps(new ApnsPayloadBuilder().setSound("alarm.aiff", true, 0.75)).sound).toEqual({
       critical: 1,

@@ -14,18 +14,69 @@ payload builder, and a mock APNs server for tests. It is not a fork or a line-by
 - HTTP CONNECT proxy support, plus a socket factory hook for SOCKS
 - A mock APNs server that validates notifications the way Apple does
 
-See [docs/PUSHY_ANALYSIS.md](docs/PUSHY_ANALYSIS.md) for how Pushy works and how this port maps onto it.
+See the shared [protocol specification](../spec/PROTOCOL.md) for wire behavior.
+
+## Feature parity with the JavaScript implementation
+
+This **`ts/` implementation inside apns-kit** continues the TypeScript API from
+pushy-ts. It is separate from the plain-JavaScript implementation in `js/` and
+ships TypeScript declarations plus compiled ESM and CommonJS entry points.
+
+### Verified support
+
+- All **51 current JS root runtime exports** are present in TS. Existing public
+  method names are retained except the payload-builder gap listed below.
+- Standard notifications, all 12 push types, token/PEM/PKCS#12 authentication,
+  payloads, Live Activity start/update/end and push-to-start payloads, broadcasts,
+  channel CRUD, proxy/custom TLS/socket hooks, metrics/logging, and mock servers.
+- Notification/broadcast `AbortSignal` cancellation, queue limits, acquisition
+  deadlines, stream caps, response-body bounds, numeric/timer validation, abort-safe
+  setup, and awaited late-connection cleanup are implemented in source.
+- `bun run check` passed: typecheck, **68 Bun tests**, declaration/ESM/CommonJS
+  build, and **12 Node ESM/CommonJS tests**. Passing these tests does not establish
+  complete regression parity with JS or production APNs conformance.
+
+### Remaining gaps found by direct comparison with js/
+
+- [ ] **Focus filter criteria:** `ApnsPayloadBuilder.setFilterCriteria()` and its
+  `aps['filter-criteria']` serialization are missing. This is a convenience-builder
+  gap; no dedicated typed setter is available yet.
+- [ ] **Channel-management cancellation:** `ChannelManagementRequestOptions` lacks
+  `signal`, and the shared channel `send()` does not forward a signal to
+  `request()`. Notification/broadcast cancellation exists, but channel cancellation
+  does not currently match JS. Add pre-/post-submission and queued-cancellation tests.
+- [ ] **Shared contract suite:** TS does not yet consume `spec/wire-contract.json`.
+  Add serialization, captured endpoint-request, and response-parsing checks rather
+  than assuming the JS fixtures also exercise TS.
+- [ ] **Regression depth:** bring across the newer deterministic JS cases for
+  cancellation across refused retries, peak stream admission, oversized-stream reset
+  with same-connection reuse, and late setup/shutdown cleanup. The current TS
+  post-submission cancellation test still assumes submission after a 50 ms delay.
+
+**Conclusion:** most runtime functionality is implemented, but TS is not yet a
+complete feature/test-parity replacement for the current `js/` folder. This review
+records the gaps; it does not silently implement them.
 
 ## Install
 
+Choose the TypeScript package directory explicitly. The repository root is not an
+npm package. From a consuming application's directory:
+
 ```sh
-bun add apns-kit
+npm install /absolute/path/to/apns-kit/ts
 # or
-npm install apns-kit
+bun add /absolute/path/to/apns-kit/ts
 ```
 
-Bun loads the TypeScript sources directly, so there is no build step. npm builds `dist/` during install through the
-`prepare` script.
+Bun can load TypeScript sources directly. For Node or tarball distribution, install
+this directory's development dependencies and run `npm run build` in `ts/`; then
+use `npm pack` and install the generated tarball. The build produces `dist/index.js`,
+`dist/index.cjs`, `dist/index.d.ts`, and `dist/index.d.cts`.
+
+Both `ts/package.json` and `js/package.json` currently declare `apns-kit@0.1.0`.
+They are alternative implementations, not two separately named dependencies. Pick
+one directory/tarball; a canonical publishing strategy is needed before releasing
+both, because they cannot be distinct npm releases under the same name/version.
 
 ## Quick start
 
@@ -69,8 +120,8 @@ and sends many notifications over each connection at once.
 | Outcome | What you get | What to do |
 | --- | --- | --- |
 | Accepted | Resolves with `accepted: true` | Nothing; APNs will try to deliver it. |
-| Rejected | Resolves with `accepted: false` and a `rejectionReason` | Don't resend unchanged. On `Unregistered`/`BadDeviceToken`, drop the token. |
-| Failed | Rejects with an error (e.g. connection failure) | Temporary; it is safe to try again later. |
+| Rejected | Resolves with `accepted: false` and a `rejectionReason` | Inspect status/reason: correct permanent errors, handle invalid tokens, and back off for throttling or transient server failures. |
+| Failed | Rejects with a transport, cancellation, timeout, overload, or other error | Determine whether submission occurred. Incomplete replies and post-submission cancellation may mean delivery is unknown; do not blindly resend. |
 
 ## Live Activities
 
@@ -196,16 +247,26 @@ new ApnsClient({ host, clientCredentials: { cert: certPem, key: keyPem } });
 | `signingKey` / `clientCredentials` | one required | Token or TLS authentication, never both |
 | `tokenExpirationMs` | 50 min | Lifetime of authentication tokens |
 | `concurrentConnections` | `1` | Maximum number of connections to keep open |
+| `maxQueuedRequests` | `0` (unbounded) | Reject excess queued acquisitions with `OverloadError` |
+| `acquireTimeoutMs` | `0` (none) | Acquisition deadline including cold setup; `AcquireTimeoutError` on expiry |
+| `maxConcurrentStreams` | `0` (peer-only) | Client-side per-connection stream cap; wait or use another connection when full |
+| `maxResponseBodySize` | `1048576` (1 MiB) | Bound reply bytes and reset only the oversized stream; non-positive uses default |
 | `connectionTimeoutMs` | none | Give up on connection attempts after this long |
 | `closeAfterIdleMs` | 60 000 | Close idle connections (they reopen on demand); `0` disables |
 | `gracefulShutdownTimeoutMs` | none | How long `close()` waits for in-flight notifications |
-| `trustedServerCertificates` | system roots | PEM certificates to trust, for pinning or mock servers |
+| `trustedServerCertificates` | system roots | Custom PEM CA trust replaces Node's default CA set; useful for mocks, not certificate pinning |
 | `hostnameVerification` | `true` | Leave on outside of tests |
 | `tlsOptions` | none | Extra `tls.connect` options (`ciphers`, `minVersion`, `secureContext`, `lookup` for custom DNS…), or a function returning them for each new connection, e.g. to rotate certificates. Verification can't be disabled |
 | `proxy` | none | `{ host, port, username?, password? }` HTTP CONNECT proxy |
 | `socketFactory` | none | `(host, port) => Promise<Duplex>` for custom transports such as SOCKS |
 | `metricsListener` | none | Hooks for sent/acknowledged/failed notifications and connection lifecycle |
 | `logger` | silent | Any `{ debug, info, warn, error }` logger, e.g. `console` or pino |
+
+`sendNotification(notification, { signal })` and
+`sendBroadcastNotification(notification, { signal })` accept an `AbortSignal`.
+`RequestCancelledError.deliveryUnknown` is false before submission and true after
+a stream exists; cancellation does not prove APNs did not process the request.
+**Channel-management methods do not yet accept/forward a signal in TS** (unlike JS).
 
 Prefer Pushy's builder style? `ApnsClientBuilder` keeps Pushy's method names:
 

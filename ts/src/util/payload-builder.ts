@@ -59,6 +59,7 @@ export class ApnsPayloadBuilder {
   private summaryArgumentCount: number | null = null;
   private interruptionLevel: InterruptionLevel | null = null;
   private relevanceScore: number | null = null;
+  private filterCriteria: string | Record<string, unknown> | null = null;
   private urlArguments: string[] | null = null;
   private readonly customProperties = new Map<string, unknown>();
   private preferStringRepresentationForAlerts = false;
@@ -215,6 +216,17 @@ export class ApnsPayloadBuilder {
     return this;
   }
 
+  /**
+   * Sets the `filter-criteria` key: criteria the system evaluates to determine whether it displays the
+   * notification in the person's current Focus.
+   *
+   * @see https://developer.apple.com/documentation/appintents/setfocusfilterintent
+   */
+  setFilterCriteria(filterCriteria: string | Record<string, unknown> | null): this {
+    this.filterCriteria = filterCriteria;
+    return this;
+  }
+
   /** Sets how the system ranks the notification in the notification summary, from 0 to 1. */
   setRelevanceScore(relevanceScore: number | null): this {
     if (relevanceScore != null && Number.isNaN(relevanceScore)) {
@@ -340,6 +352,7 @@ export class ApnsPayloadBuilder {
     if (this.urlArguments !== null) aps["url-args"] = [...this.urlArguments];
     if (this.interruptionLevel !== null) aps["interruption-level"] = this.interruptionLevel;
     if (this.relevanceScore !== null) aps["relevance-score"] = this.relevanceScore;
+    if (this.filterCriteria !== null) aps["filter-criteria"] = this.filterCriteria;
     if (this.timestamp !== null) aps["timestamp"] = epochSeconds(this.timestamp);
     if (this.event !== null) aps["event"] = this.event;
     if (this.attributesType !== null) aps["attributes-type"] = this.attributesType;
