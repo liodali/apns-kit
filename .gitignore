@@ -38,11 +38,19 @@ package-lock.json
 !README.md
 !CHANGELOG.md
 !spec/*.md
-examples
-# Track only the shared example guide; keep local example scaffolding ignored.
-!/examples/
-/examples/*
-!/examples/README.md
+# ---- Examples: track source, never credentials or generated output ----
+/examples/utils/
+/examples/**/node_modules/
+/examples/**/.dart_tool/
+/examples/**/.packages
+/examples/**/target/
+/examples/**/build/
+/examples/**/dist/
+/examples/**/DerivedData/
+/examples/**/xcuserdata/
+/examples/**/*.xcuserstate
+/examples/**/*.test
+/examples/servers-notification-apns/go/apns-kit-demo-server-go
 .plan
 .claude
 testdata

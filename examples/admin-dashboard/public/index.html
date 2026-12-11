@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>apns-kit admin</title>
+<style>
+  :root { --bg:#0f1115; --card:#1a1d24; --line:#2a2e37; --fg:#e6e8eb; --mut:#9aa0aa; --acc:#4c8dff; --ok:#3fb950; --warn:#d29922; --err:#f85149; }
+  * { box-sizing:border-box; }
+  body { margin:0; font:14px/1.5 -apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--fg); }
+  header { padding:16px 24px; border-bottom:1px solid var(--line); display:flex; align-items:center; gap:12px; }
+  header h1 { font-size:18px; margin:0; } header .mut { color:var(--mut); }
+  main { padding:24px; max-width:1100px; margin:0 auto; display:grid; gap:20px; }
+  section { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px; }
+  h2 { font-size:14px; margin:0 0 12px; text-transform:uppercase; letter-spacing:.05em; color:var(--mut); }
+  label { display:block; font-size:12px; color:var(--mut); margin:8px 0 2px; }
+  input,select,button,textarea { font:inherit; }
+  input,select,textarea { width:100%; padding:7px 9px; background:#0f1115; border:1px solid var(--line); border-radius:6px; color:var(--fg); }
+  button { padding:7px 12px; border-radius:6px; border:1px solid var(--line); background:#232733; color:var(--fg); cursor:pointer; }
+  button:hover { border-color:var(--acc); } button.primary { background:var(--acc); border-color:var(--acc); color:#fff; }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; align-items:flex-end; }
+  .row > div { flex:1; min-width:140px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:12px; }
+  .backend { border:1px solid var(--line); border-radius:8px; padding:12px; }
+  .backend h3 { margin:0 0 6px; font-size:14px; display:flex; justify-content:space-between; }
+  .badge { font-size:11px; padding:2px 8px; border-radius:20px; background:#232733; color:var(--mut); }
+  .badge.running { background:rgba(63,185,80,.15); color:var(--ok); }
+  .badge.starting { background:rgba(210,153,34,.15); color:var(--warn); }
+  .badge.stopped { background:#232733; color:var(--mut); }
+  .badge.timeout,.badge.error { background:rgba(248,81,73,.15); color:var(--err); }
+  pre { background:#0f1115; border:1px solid var(--line); border-radius:6px; padding:10px; overflow:auto; max-height:220px; font-size:12px; margin:8px 0 0; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th,td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); }
+  th { color:var(--mut); font-weight:500; font-size:12px; }
+  .mut { color:var(--mut); } .mono { font-family:ui-monospace,monospace; }
+  .check { display:flex; align-items:center; gap:6px; } .check input { width:auto; }
+  .actions { display:flex; gap:8px; flex-wrap:wrap; margin-top:10px; }
+</style>
+</head>
+<body>
+<header><h1>apns-kit admin</h1><span class="mut">run backends · send notifications &amp; Live Activities</span></header>
+<main>
+  <section>
+    <h2>Configuration</h2>
+    <div class="row">
+      <div><label>Demo secret</label><input id="cfg-secret" /></div>
+      <div><label>Topic (bundle ID)</label><input id="cfg-topic" /></div>
+      <div class="check" style="flex:0 0 auto"><input type="checkbox" id="cfg-mock" /><label for="cfg-mock" style="margin:0">Mock APNs (offline)</label></div>
+      <div class="check" style="flex:0 0 auto"><input type="checkbox" id="cfg-prod" /><label for="cfg-prod" style="margin:0">Production</label></div>
+      <div class="check" style="flex:0 0 auto"><input type="checkbox" id="cfg-lan" /><label for="cfg-lan" style="margin:0">Expose to LAN (device)</label></div>
+    </div>
+    <div class="row">
+      <div><label>Key path (.p8)</label><input id="cfg-keypath" /></div>
+      <div><label>Key ID</label><input id="cfg-keyid" /></div>
+      <div><label>Team ID</label><input id="cfg-teamid" /></div>
+      <div style="flex:0 0 auto"><button class="primary" onclick="saveConfig()">Save</button></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Backends</h2>
+    <div class="grid" id="backends"></div>
+  </section>
+
+  <section>
+    <h2>Register a token</h2>
+    <div class="row">
+      <div><label>Backend</label><select id="reg-backend"></select></div>
+      <div><label>Kind</label><select id="reg-kind"><option value="device">device</option><option value="activity">activity</option></select></div>
+      <div style="flex:2"><label>Token (hex)</label><input id="reg-token" placeholder="64+ hex chars" /></div>
+      <div style="flex:0 0 auto"><button class="primary" onclick="register()">Register</button></div>
+      <div style="flex:0 0 auto"><button onclick="fillRandom()">Random</button></div>
+      <div style="flex:0 0 auto"><button onclick="loadRegistrations()">Refresh</button></div>
+    </div>
+    <table style="margin-top:12px"><thead><tr><th>Backend</th><th>Kind</th><th>ID</th><th>Token</th><th></th></tr></thead><tbody id="regs"></tbody></table>
+  </section>
+
+  <section>
+    <h2>Send a notification</h2>
+    <div class="row">
+      <div><label>Device registration</label><select id="alert-reg"></select></div>
+      <div><label>Title</label><input id="alert-title" value="apns-kit" /></div>
+      <div style="flex:2"><label>Body</label><input id="alert-body" value="Hello from the admin dashboard" /></div>
+      <div style="flex:0 0 auto"><button class="primary" onclick="sendAlert()">Send alert</button></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Live Activity</h2>
+    <div class="row">
+      <div><label>Activity registration</label><select id="la-reg"></select></div>
+      <div><label>Status</label><input id="la-status" value="On its way" /></div>
+      <div><label>Progress: <span id="la-prog-val">0.5</span></label><input type="range" id="la-progress" min="0" max="1" step="0.05" value="0.5" oninput="document.getElementById('la-prog-val').textContent=this.value" /></div>
+      <div style="flex:0 0 auto"><button class="primary" onclick="laUpdate()">Update</button></div>
+      <div style="flex:0 0 auto"><button onclick="laEnd()">End</button></div>
+    </div>
+  </section>
+
+  <section>
+    <h2>Response log</h2>
+    <pre id="log">Ready.</pre>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+let registrations = [];
+let lastState = { backends: {} };
+
+function log(msg, obj) {
+  const line = `[${new Date().toLocaleTimeString()}] ${msg}` + (obj !== undefined ? "\n" + JSON.stringify(obj, null, 2) : "");
+  $("log").textContent = line + "\n\n" + $("log").textContent;
+}
+async function api(method, path, body) {
+  const res = await fetch(path, { method, headers: { "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+  return res.json();
+}
+async function call(lang, method, path, body) {
+  const r = await api("POST", "/api/call", { lang, method, path, body });
+  log(`${lang} ${method} ${path} → ${r.status}`, r.json);
+  return r;
+}
+function fillConfig(c) {
+  $("cfg-secret").value = c.demoSecret; $("cfg-topic").value = c.topic;
+  $("cfg-mock").checked = c.mock; $("cfg-prod").checked = c.production; $("cfg-lan").checked = c.bindHost === "0.0.0.0";
+  $("cfg-keypath").value = c.keyPath; $("cfg-keyid").value = c.keyId; $("cfg-teamid").value = c.teamId;
+}
+async function saveConfig() {
+  const s = await api("POST", "/api/config", {
+    demoSecret: $("cfg-secret").value, topic: $("cfg-topic").value,
+    mock: $("cfg-mock").checked, production: $("cfg-prod").checked, bindHost: $("cfg-lan").checked ? "0.0.0.0" : "127.0.0.1",
+    keyPath: $("cfg-keypath").value, keyId: $("cfg-keyid").value, teamId: $("cfg-teamid").value,
+  });
+  log("config saved"); render(s);
+}
+async function start(lang) { log(`starting ${lang}…`); render(await api("POST", `/api/backends/${lang}/start`)); }
+async function stop(lang) { log(`stopping ${lang}`); render(await api("POST", `/api/backends/${lang}/stop`)); }
+function render(s) {
+  lastState = s;
+  const grid = $("backends"); grid.innerHTML = "";
+  const running = [];
+  for (const [lang, b] of Object.entries(s.backends)) {
+    if (b.status === "running") running.push(lang);
+    const div = document.createElement("div"); div.className = "backend";
+    div.innerHTML = `<h3>${lang}<span class="badge ${b.status}">${b.status}</span></h3>
+      <div class="mut mono">:${b.port}</div>
+      <div class="actions">
+        <button class="primary" onclick="start('${lang}')" ${b.status==="running"||b.status==="starting"?"disabled":""}>Start</button>
+        <button onclick="stop('${lang}')" ${b.status==="running"||b.status==="starting"?"":"disabled"}>Stop</button>
+      </div>
+      ${b.logs?.length?`<pre>${b.logs.join("").replace(/</g,"&lt;")}</pre>`:""}`;
+    grid.appendChild(div);
+  }
+  const opts = running.map(l=>`<option value="${l}">${l}</option>`).join("");
+  for (const id of ["reg-backend"]) { const cur=$(id).value; $(id).innerHTML=opts||'<option value="">(start a backend)</option>'; if(running.includes(cur))$(id).value=cur; }
+  renderRegs();
+}
+// Reload registrations when the selected backend changes.
+document.addEventListener("change", (e) => { if (e.target.id === "reg-backend") loadRegistrations(); });
+function renderRegs() {
+  $("regs").innerHTML = registrations.map((r,i)=>`<tr>
+    <td>${r.lang}</td><td>${r.kind}</td><td class="mono">${r.id.slice(0,8)}…</td>
+    <td class="mono">${r.token.slice(0,10)}…</td>
+    <td><button onclick="delReg(${i})">Delete</button></td></tr>`).join("") || '<tr><td colspan="5" class="mut">No registrations yet.</td></tr>';
+  const dev = registrations.filter(r=>r.kind==="device");
+  const act = registrations.filter(r=>r.kind==="activity");
+  $("alert-reg").innerHTML = dev.map(r=>`<option value="${r.lang}|${r.id}">${r.lang} · ${r.id.slice(0,8)}…</option>`).join("")||'<option value="">(register a device)</option>';
+  $("la-reg").innerHTML = act.map(r=>`<option value="${r.lang}|${r.id}">${r.lang} · ${r.id.slice(0,8)}…</option>`).join("")||'<option value="">(register an activity)</option>';
+}
+function fillRandom() { $("reg-token").value = Array.from(crypto.getRandomValues(new Uint8Array(32))).map(b=>b.toString(16).padStart(2,"0")).join(""); }
+async function register() {
+  const lang=$("reg-backend").value, kind=$("reg-kind").value, token=$("reg-token").value.trim();
+  if(!lang||!token){log("select a backend and enter a token");return;}
+  const r = await call(lang,"POST","/v1/registrations",{kind,token});
+  if(r.status===201){ await loadRegistrations(); }
+}
+// Fetch the backend's live registration list (includes registrations made by the phone).
+async function loadRegistrations() {
+  const lang=$("reg-backend").value; if(!lang) return;
+  const r = await api("POST","/api/call",{lang,method:"GET",path:"/v1/registrations"});
+  if(r.status===200 && Array.isArray(r.json?.registrations)){
+    registrations = r.json.registrations.map(x=>({lang, kind:x.kind, id:x.id, token:x.tokenPrefix||"", expiresAt:x.expiresAt}));
+    renderRegs();
+  }
+}
+async function delReg(i) {
+  const r=registrations[i]; await call(r.lang,"DELETE",`/v1/registrations/${r.id}`);
+  registrations.splice(i,1); renderRegs();
+}
+function splitReg(id){ const v=$(id).value; if(!v)return null; const [lang,rid]=v.split("|"); return {lang,rid}; }
+async function sendAlert() {
+  const t=splitReg("alert-reg"); if(!t){log("register a device first");return;}
+  await call(t.lang,"POST","/v1/notifications",{registrationId:t.rid,title:$("alert-title").value,body:$("alert-body").value,sound:"default"});
+}
+async function laUpdate() {
+  const t=splitReg("la-reg"); if(!t){log("register an activity first");return;}
+  await call(t.lang,"POST",`/v1/live-activities/${t.rid}/updates`,{contentState:{status:$("la-status").value,progress:Number($("la-progress").value)},alert:{title:"apns-kit",body:$("la-status").value}});
+}
+async function laEnd() {
+  const t=splitReg("la-reg"); if(!t){log("register an activity first");return;}
+  await call(t.lang,"POST",`/v1/live-activities/${t.rid}/end`,{contentState:{status:"Delivered",progress:1},alert:{title:"apns-kit",body:"Delivered"}});
+}
+async function poll() { try { render(await api("GET","/api/state")); if($("reg-backend").value) loadRegistrations(); } catch {} }
+(async () => { const s = await api("GET","/api/state"); fillConfig(s.config); render(s); setInterval(poll, 2500); })();
+</script>
+</body>
+</html>

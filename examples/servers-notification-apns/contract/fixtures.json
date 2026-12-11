@@ -1,0 +1,25 @@
+{
+  "registration_device": { "kind": "device", "token": "<64-hex-device-token>" },
+  "registration_activity": { "kind": "activity", "token": "<64-hex-activity-update-token>" },
+  "notification": {
+    "registrationId": "<id>",
+    "title": "apns-kit",
+    "body": "Hello from the demo backend",
+    "sound": "default"
+  },
+  "live_activity_update": {
+    "contentState": { "status": "On its way", "progress": 0.5 },
+    "alert": { "title": "apns-kit", "body": "On its way" },
+    "staleDate": "2025-01-01T00:15:00Z"
+  },
+  "live_activity_end": {
+    "contentState": { "status": "Delivered", "progress": 1.0 },
+    "alert": { "title": "apns-kit", "body": "Delivered" },
+    "dismissalDate": "2025-01-01T01:00:00Z"
+  },
+  "delivery_progress_content_state": {
+    "status": "On its way",
+    "progress": 0.5,
+    "estimatedDeliveryAt": "2025-01-01T00:10:00Z"
+  }
+}
