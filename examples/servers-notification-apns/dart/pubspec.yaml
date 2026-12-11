@@ -1,0 +1,14 @@
+name: apns_kit_demo_server_dart
+description: Dart demo notification server for apns-kit (imports the local dart package).
+version: 0.1.0
+publish_to: none
+
+environment:
+  sdk: ^3.6.0
+
+dependencies:
+  apns_kit:
+    path: ../../../dart
+
+dev_dependencies:
+  test: ^1.25.0

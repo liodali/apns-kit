@@ -1,0 +1,10 @@
+{
+  "name": "apns-kit-admin-dashboard",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Admin dashboard (Bun) to run the apns-kit demo backends and send test notifications / Live Activities.",
+  "scripts": {
+    "start": "bun server.js"
+  }
+}

@@ -1,0 +1,11 @@
+[package]
+name = "apns-kit-demo-server-rust"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+apns-kit = { path = "../../../rust" }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync", "signal"] }
+serde_json = "1"
+rand = "0.8"

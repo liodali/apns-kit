@@ -1,0 +1,11 @@
+{
+  "name": "apns-kit-demo-server-javascript",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "JavaScript demo notification server for apns-kit (imports the local js package).",
+  "scripts": {
+    "start": "node index.js",
+    "test": "node --test"
+  }
+}
