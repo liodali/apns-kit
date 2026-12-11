@@ -14,18 +14,87 @@ authentication, a payload builder, and a mock APNs server for tests.
 - HTTP CONNECT proxy support, plus a socket factory hook for SOCKS
 - A mock APNs server that validates notifications the way Apple does
 
-See [docs/PUSHY_ANALYSIS.md](docs/PUSHY_ANALYSIS.md) for how Pushy works and how this port maps onto it.
+See the root [protocol specification](../spec/PROTOCOL.md) for shared wire behavior.
+
+## Migrating from pushy-ts
+
+The plain-JavaScript implementation of apns-kit continues the functionality of
+[`liodali/pushy-ts`](https://github.com/liodali/pushy-ts). It lives in **`apns-kit/js/`**.
+The separate **[`ts/`](../ts/)** implementation retains TypeScript interfaces,
+declaration files, and compiled ESM/CommonJS builds. Its identified filter-criteria
+and channel-cancellation gaps are fixed; see its remaining coverage checklist. Dart, Go, and Rust expose independent APIs. This is a package/repository
+migration, not a promise that every old packaging or TypeScript integration is unchanged.
+
+### Functionality audit
+
+Compared against pushy-ts commit
+[`d852c3e`](https://github.com/liodali/pushy-ts/tree/d852c3e38bdcad314d19f8fbb4a547c923fe8b0e):
+
+| Area | apns-kit JavaScript status |
+| --- | --- |
+| Public runtime API | All **46 original runtime exports** retained; no missing public instance/static method names or changed exported constant values found |
+| Notifications | Device sends, all original push types, headers, response IDs, rejection reasons, and invalidation timestamps retained |
+| Authentication | ES256 signing/verification, token caching, PEM and PKCS#12 credentials retained |
+| Transport | HTTP/2 pooling, backoff, idle/graceful close, connection timeout, TLS hooks, custom sockets, and HTTP CONNECT proxy retained |
+| Live Activities | Validated start/update/end builders, push-to-start payloads, localized alerts, update-token/channel fields retained |
+| Broadcast/channels | Broadcast sends and channel create/read/list/delete retained |
+| Utilities and testing | Payload/token utilities, client builder, metrics/logger hooks, accepting/validating mock server retained |
+| Additions | `filter-criteria`, AbortSignal cancellation, acquisition queue/deadline bounds, stream admission cap, response limits, and lifecycle hardening |
+
+**Verification:** all **56 original Bun tests** passed against the current JS
+implementation using a temporary compatibility harness. The current JS suite
+also passed **100 Bun tests + 12 Node ESM/CommonJS tests**. This establishes tested
+runtime compatibility, not exhaustive behavioral equivalence or Apple production
+conformance. It does not establish identical APIs across the other language ports.
+
+### Intentional differences and migration constraints
+
+- **Imports:** replace `"pushy-ts"` with `"apns-kit"`. Existing runtime class and
+  method names remain available; rebuild dependencies against the new package.
+- **Plain JavaScript, not TypeScript:** the package has no TypeScript source/build
+  requirement and currently ships **no `.d.ts` / `.d.cts` declarations**. Original
+  type-only exports such as `ApnsClientOptions`, `ApnsPushNotification`,
+  `SocketFactory`, and `Logger` are not provided as TypeScript contracts. Typed
+  consumers need declarations/adaptation; this is not type-level drop-in parity.
+- **ESM packaging:** Node 18+ ESM and Bun remain supported. There is no separate
+  compiled CommonJS bundle. The tested/documented `require("apns-kit")` path uses
+  Node 22+ `require(esm)`; some newer Node 20 releases also implement that facility,
+  but the old package's standalone CommonJS build is no longer provided. Older
+  CommonJS applications can use asynchronous `import("apns-kit")` or stay on their
+  previous package until adapted. Node 18/20 ESM support was not removed.
+- **Installation:** the repository root is a monorepo, not the npm package. Do not
+  replace the old GitHub install URL with `github:liodali/apns-kit` and expect npm
+  to select `js/` automatically. Install/package the JS subdirectory as below.
+- **Stricter configuration and bounded responses:** invalid numeric options now
+  fail early, timer delays above `2^31 - 1` ms are rejected, and responses default
+  to a 1 MiB cap. Account for the new errors and configure limits for unusually
+  large channel-list responses. Acquisition/stream limits are opt-in.
+- **Retry safety:** never treat every rejected promise as safe to resend.
+  Cancellation after submission and an incomplete reply may have followed APNs
+  processing. Only known-unprocessed failures are automatically retried.
+
+**Choosing typed/CJS support:** those artifacts are not shipped by this `js/`
+package, but the separate [`ts/`](../ts/) package builds them. TS still has shared-contract
+and regression-coverage gaps relative to JS, documented in its README. Choose deliberately;
+no missing original pushy-ts APNs runtime feature was identified in this JS audit.
 
 ## Install
 
+Until using a published npm release, install the **JS package directory**, not the
+GitHub monorepo root. From a consuming application's directory:
+
 ```sh
-bun add github:liodali/apns-kit
+npm install /absolute/path/to/apns-kit/js
 # or
-npm install github:liodali/apns-kit
+bun add /absolute/path/to/apns-kit/js
 ```
 
-The package ships plain ES modules with no build step: Bun and Node.js load `src/` directly, and there are no runtime
-dependencies.
+For a portable tarball, run `npm pack` inside `apns-kit/js`, then install the
+resulting `apns-kit-<version>.tgz` in the consuming app. Check package metadata and
+contents before publishing or distributing it.
+
+The package ships plain ES modules with no build step: Bun and Node.js load `src/`
+directly, and there are no runtime dependencies.
 
 ## Quick start
 
@@ -57,7 +126,9 @@ if (response.accepted) {
 await client.close();
 ```
 
-CommonJS works the same way: `const { ApnsClient } = require("apns-kit");`.
+On Node 22+, CommonJS can use `const { ApnsClient } = require("apns-kit");`.
+Older CommonJS projects can load the ESM package with `await import("apns-kit")`
+inside an async function.
 
 Create one client per set of credentials when your app starts and share it. Each client keeps its connections open
 and sends many notifications over each connection at once.
@@ -69,8 +140,8 @@ and sends many notifications over each connection at once.
 | Outcome | What you get | What to do |
 | --- | --- | --- |
 | Accepted | Resolves with `accepted: true` | Nothing; APNs will try to deliver it. |
-| Rejected | Resolves with `accepted: false` and a `rejectionReason` | Don't resend unchanged. On `Unregistered`/`BadDeviceToken`, drop the token. |
-| Failed | Rejects with an error (e.g. connection failure) | Temporary; it is safe to try again later. |
+| Rejected | Resolves with `accepted: false` and a `rejectionReason` | Inspect status/reason: correct permanent errors, handle invalid tokens, and back off for throttling or transient server failures. |
+| Failed | Rejects with a transport, cancellation, timeout, overload, or other error | Determine whether submission occurred. An incomplete reply or post-submission cancellation may mean delivery is unknown; do not blindly resend. |
 
 ## Live Activities
 
@@ -203,7 +274,7 @@ new ApnsClient({ host, clientCredentials: { cert: certPem, key: keyPem } });
 | `connectionTimeoutMs` | none | Give up on connection attempts after this long |
 | `closeAfterIdleMs` | 60 000 | Close idle connections (they reopen on demand); `0` disables |
 | `gracefulShutdownTimeoutMs` | none | How long `close()` waits for in-flight notifications |
-| `trustedServerCertificates` | system roots | PEM certificates to trust, for pinning or mock servers |
+| `trustedServerCertificates` | system roots | Custom PEM CA trust (replaces Node's default CA set); useful for mock servers, not certificate pinning |
 | `hostnameVerification` | `true` | Leave on outside of tests |
 | `tlsOptions` | none | Extra `tls.connect` options (`ciphers`, `minVersion`, `secureContext`, `lookup` for custom DNS…), or a function returning them for each new connection, e.g. to rotate certificates. Verification can't be disabled |
 | `proxy` | none | `{ host, port, username?, password? }` HTTP CONNECT proxy |

@@ -10,20 +10,40 @@ and guide, but apns-kit is **not a fork or a port of Pushy**. Each language live
 idiomatic package; they all implement the same wire protocol and feature set, so you can pick the one that fits your
 stack and expect identical behavior.
 
-> **Java isn't supported.** apns-kit covers JavaScript, Dart, Go and Rust. If you need a Java APNs client, use
+> **Java isn't supported.** apns-kit covers JavaScript, TypeScript, Dart, Go and Rust. If you need a Java APNs client, use
 > [Pushy](https://github.com/jchambers/pushy) itself.
 
 | Port | Folder | Package | Status |
 | --- | --- | --- | --- |
-| JavaScript (Bun / Node.js) | [`js/`](js/) | `apns-kit` | ✅ Reference port — 85 Bun tests + Node 18–24 e2e |
+| JavaScript (Bun / Node.js) | [`js/`](js/) | `apns-kit` | ✅ Plain ESM — 100 Bun tests + 12 Node tests in latest review |
+| TypeScript (Bun / Node.js) | [`ts/`](ts/) | `apns-kit` (alternative package) | ✅ ESM/CJS + type declarations — 70 Bun tests + 12 Node tests |
 | Dart / Flutter | [`dart/`](dart/) | `apns_kit` | ✅ 100 tests (token + certificate auth) |
 | Go | [`go/`](go/) | `apnskit` | ✅ 71 tests, race-clean |
 | Rust | [`rust/`](rust/) | `apns-kit` | ✅ 73 tests, clippy-clean |
 
-All four ports share the core feature set below and a common wire contract
-(`spec/wire-contract.json`), including bounded load (response-memory, acquisition,
-and stream caps) and caller-driven cancellation. See each port's README for
-API-specific shapes (e.g. JS `AbortSignal`, Go `context`, Dart `ApnsCancellation`).
+### Moving from pushy-ts
+
+[`liodali/pushy-ts`](https://github.com/liodali/pushy-ts) continues inside apns-kit
+with two JavaScript-runtime implementations:
+
+- **[`ts/`](ts/)** retains TypeScript interfaces, declaration files, and compiled
+  ESM/CommonJS entry points. It implements the core APNs features and transport
+  hardening, including `setFilterCriteria()` and channel-management cancellation
+  (fixed in `b455b69`). Shared-contract and newer deterministic regression coverage
+  still need work. See the [TS parity checklist](ts/README.md#remaining-gaps-found-by-direct-comparison-with-js).
+- **[`js/`](js/)** is plain ESM JavaScript without declaration files or a separate
+  CJS build. All 46 original pushy-ts runtime exports remain; 56 original Bun tests
+  passed against it. See its [migration guide](js/README.md#migrating-from-pushy-ts).
+
+Install the selected package directory, not the GitHub monorepo root. Both
+manifests currently use `apns-kit@0.1.0`, so they are alternatives, not separately
+named npm dependencies; publishing both requires an explicit package strategy.
+Dart, Go, and Rust expose independent idiomatic APIs.
+
+The implementations share the core protocol below, but API shapes and test
+coverage still differ as described above. JS/Dart/Go/Rust consume the common wire fixture
+(`spec/wire-contract.json`); TS does not yet consume it. See each README for
+API-specific shapes (e.g. JS/TS `AbortSignal`, Go `context`, Dart `ApnsCancellation`).
 
 ## What every port implements
 
@@ -39,14 +59,13 @@ API-specific shapes (e.g. JS `AbortSignal`, Go `context`, Dart `ApnsCancellation
   `input-push-token` / `input-push-channel`.
 - **Broadcast push** — `POST /4/broadcasts/apps/{bundleId}` with `apns-channel-id`.
 - **Channel management** — create / read / list / delete on the dedicated management hosts.
-- **Payload builders** — the full `aps` dictionary, critical-alert sounds, interruption levels, and the
+- **Payload builders** — the `aps` dictionary, critical-alert sounds, interruption levels, and the
   `filter-criteria` Focus key.
 - **A mock APNs server** — validates notifications the way Apple does, for tests.
 
 ## What apns-kit adds beyond Pushy
 
-Pushy is our design reference; these are the features apns-kit adds on top of its feature set (carried into every
-port):
+Pushy is our design reference; these are the features apns-kit adds on top of its feature set:
 
 - Broadcast push + channel management (Pushy issue [#1081](https://github.com/jchambers/pushy/issues/1081)).
 - A strict `LiveActivityPayloadBuilder` that enforces Apple's start/update/end rules.
@@ -66,7 +85,8 @@ apns-kit/
 ├── spec/      # language-agnostic protocol spec + conformance notes
 ├── examples/  # cross-port example guide (see examples/README.md)
 ├── scripts/   # generate-test-fixtures.sh (regenerate the gitignored test certs/keys)
-├── js/        # JavaScript reference port (Bun / Node.js, zero runtime deps)
+├── js/        # plain JavaScript (ESM, Bun / Node.js, zero runtime deps)
+├── ts/        # TypeScript (ESM/CJS builds + declarations; see parity checklist)
 ├── dart/      # Dart / Flutter port
 ├── go/        # Go port (net/http + x/net/http2)
 └── rust/      # Rust port (tokio + h2 + rustls)

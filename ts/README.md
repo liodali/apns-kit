@@ -25,26 +25,27 @@ ships TypeScript declarations plus compiled ESM and CommonJS entry points.
 ### Verified support
 
 - All **51 current JS root runtime exports** are present in TS. Existing public
-  method names are retained except the payload-builder gap listed below.
+  method names are retained, including `setFilterCriteria()`.
 - Standard notifications, all 12 push types, token/PEM/PKCS#12 authentication,
   payloads, Live Activity start/update/end and push-to-start payloads, broadcasts,
   channel CRUD, proxy/custom TLS/socket hooks, metrics/logging, and mock servers.
 - Notification/broadcast `AbortSignal` cancellation, queue limits, acquisition
   deadlines, stream caps, response-body bounds, numeric/timer validation, abort-safe
   setup, and awaited late-connection cleanup are implemented in source.
-- `bun run check` passed: typecheck, **68 Bun tests**, declaration/ESM/CommonJS
+- `bun run check` passed after commit `b455b69`: typecheck, **70 Bun tests**, declaration/ESM/CommonJS
   build, and **12 Node ESM/CommonJS tests**. Passing these tests does not establish
   complete regression parity with JS or production APNs conformance.
 
 ### Remaining gaps found by direct comparison with js/
 
-- [ ] **Focus filter criteria:** `ApnsPayloadBuilder.setFilterCriteria()` and its
-  `aps['filter-criteria']` serialization are missing. This is a convenience-builder
-  gap; no dedicated typed setter is available yet.
-- [ ] **Channel-management cancellation:** `ChannelManagementRequestOptions` lacks
-  `signal`, and the shared channel `send()` does not forward a signal to
-  `request()`. Notification/broadcast cancellation exists, but channel cancellation
-  does not currently match JS. Add pre-/post-submission and queued-cancellation tests.
+- [x] **Focus filter criteria:** implemented in `b455b69`, with regression coverage
+  for string/object serialization and omission when null.
+- [x] **Channel-management cancellation:** request options now include `signal`,
+  and the shared channel `send()` forwards it. A pre-submission cancellation test
+  confirms `deliveryUnknown: false` and no request submitted.
+- [ ] **Additional channel cancellation regressions:** verify post-submission stream
+  reset/connection reuse and cancellation while queued; the current dedicated
+  regression covers pre-submission only.
 - [ ] **Shared contract suite:** TS does not yet consume `spec/wire-contract.json`.
   Add serialization, captured endpoint-request, and response-parsing checks rather
   than assuming the JS fixtures also exercise TS.
@@ -53,9 +54,9 @@ ships TypeScript declarations plus compiled ESM and CommonJS entry points.
   with same-connection reuse, and late setup/shutdown cleanup. The current TS
   post-submission cancellation test still assumes submission after a 50 ms delay.
 
-**Conclusion:** most runtime functionality is implemented, but TS is not yet a
-complete feature/test-parity replacement for the current `js/` folder. This review
-records the gaps; it does not silently implement them.
+**Conclusion:** the two identified runtime feature gaps are fixed. Shared-contract
+and deterministic regression coverage still lag JS; passing the current suite is
+not evidence of complete behavioral equivalence or production APNs conformance.
 
 ## Install
 
@@ -266,7 +267,8 @@ new ApnsClient({ host, clientCredentials: { cert: certPem, key: keyPem } });
 `sendBroadcastNotification(notification, { signal })` accept an `AbortSignal`.
 `RequestCancelledError.deliveryUnknown` is false before submission and true after
 a stream exists; cancellation does not prove APNs did not process the request.
-**Channel-management methods do not yet accept/forward a signal in TS** (unlike JS).
+Channel-management methods also accept `signal` in their request options and
+forward it through the same cancellation machinery.
 
 Prefer Pushy's builder style? `ApnsClientBuilder` keeps Pushy's method names:
 

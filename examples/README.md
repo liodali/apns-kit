@@ -8,9 +8,14 @@ Runnable examples for every port. Each one talks to the **real** APNs gateway, s
 > **Keep secrets out of git.** The repository `.gitignore` excludes `*.p8`, `*.p12`, `*.key`, `*.pem` and `.env*`,
 > so a key you drop in here (or anywhere in the tree) won't be committed. Never `git add -f` a credential.
 
-## Plan: four notification servers + one SwiftUI app
+## Four notification servers + one SwiftUI app
 
-**Status: planned, not implemented.** Build two sibling examples:
+**Status: implemented demo, with ongoing acceptance work.** The app has been tested
+successfully by the maintainer with the **Go, JavaScript, and Dart** backends.
+Rust's server is implemented, but app/device validation has not been reported yet.
+This records a manual app test, not certification of every APNs feature or failure case.
+
+The demo has two sibling examples:
 
 - **`examples/example-app/`** — one simple native SwiftUI iOS app and its Live
   Activity widget extension, shared by all four backends.
@@ -36,6 +41,34 @@ examples/
     ├── go/                           # small Go HTTP server
     └── rust/                         # small Rust HTTP server
 ```
+
+### Small tour
+
+| Component | Where to start | Role |
+| --- | --- | --- |
+| SwiftUI app | [`example-app/`](example-app/) | Backend URL/secret, health, push registration, alert and Live Activity controls |
+| App state | `example-app/NotificationDemo/AppModel.swift` | Device/activity token registration and local/remote activity lifecycle |
+| HTTP client | `example-app/NotificationDemo/BackendClient.swift` | Same HTTP routes regardless of backend language |
+| Widget extension | `example-app/LiveActivityWidget/LiveActivityWidget.swift` | Lock Screen and compact/minimal/expanded Dynamic Island views |
+| Backend servers | [`servers-notification-apns/`](servers-notification-apns/) | Shared contract implemented with each local apns-kit library |
+| API reference | [`servers-notification-apns/contract/README.md`](servers-notification-apns/contract/README.md) | Configuration, request/response shapes, and payload fixtures |
+
+**Walkthrough:** start a backend → set its reachable URL and demo secret in the app
+→ check health → request notification permission → register device → send alert →
+start activity → wait for the activity-token registration → update → end.
+When switching backends or after a server restart, register again; registration IDs
+belong to that server's in-memory store. End/restart the activity when switching
+backends so its update token is registered with the selected server.
+
+**Validation status:** Go/JS/Dart app testing is maintainer-reported. In this docs
+review, their offline backend suites also passed (JS: 5 tests; Dart: 5 tests; Go:
+`go test -race ./...`). Mock mode cannot deliver to the app through Apple.
+
+**Important limitation:** the app currently applies a local activity update before
+sending its remote update, and ends locally after attempting a remote end. Seeing
+the widget change therefore does not independently prove remote APNs delivery.
+Use remote-only requests from outside the app while it is backgrounded/locked for
+that check, and record the APNs response and observed device behavior separately.
 
 ### Scope and constraints
 
@@ -102,39 +135,30 @@ errors without exposing credentials or full tokens.
 
 ### Implementation and acceptance checklist
 
-- [ ] **1. Make sources distributable:** narrow the root `examples` ignore rule to
-  track this guide, `examples/example-app/`, and `examples/servers-notification-apns/`
-  source, fixtures, Xcode project, and
-  `.env.example` files. Keep real credentials, local config, Xcode user state,
-  and build products ignored. Do not broadly unignore existing local examples.
-- [ ] **2. Specify the contract:** registration/token kinds, request/response JSON,
-  delivery attributes/content state, timestamps, expiry, auth, limits, and errors.
-- [ ] **3. Build four servers:** consistent configuration/run commands, reusable
-  clients, bounded registrations, validation, graceful shutdown, and mock-backed
-  contract/smoke tests.
-- [ ] **4. Build the SwiftUI app and widget:** notification permission and APNs
-  registration, foreground presentation and notification taps, backend token
-  registration, and Lock Screen / compact / minimal / expanded Dynamic Island
-  layouts. Expose lifecycle/registration state and disable actions until ready.
-- [ ] **5. Verify every backend on a real device:** register → alert → foreground
-  activity start → token registration → remote update → remote end. Check a
-  notification while backgrounded/locked and foreground presentation explicitly.
-  Record device/iOS/backend versions and distinguish accepted pushes from observed
-  UI. Background delivery and Live Activity updates are not guaranteed timers.
-- [ ] **6. Cover failures:** denied permissions, disabled Live Activities, invalid
-  tokens, wrong environment/topic, token rotation, backend restart, unreachable
-  server, and ambiguous transport errors. Mocks cannot prove Dynamic Island UI.
-- [ ] **7. Document and automate:** clean-clone setup, Xcode requirements, four run
-  commands, safe environment templates, `curl` examples, screenshots, and a
-  troubleshooting matrix. Add backend checks to CI; keep credentialed/device
-  testing separate from offline suites.
-- [ ] **8. Extend after MVP:** push-to-start, then broadcast/channel lifecycle,
-  with separate capability checks, token/subscription handling, fixtures, and
-  real-device acceptance tests.
+- [x] Shared contract and four backend implementations exist.
+- [x] SwiftUI app, HTTP client, token registration, and Live Activity widget exist.
+- [x] Maintainer reports successful app testing with Go, JavaScript, and Dart.
+- [x] Go race-enabled and JS/Dart offline backend suites passed during this review.
+- [ ] Track the app/server sources and their READMEs with narrow ignore exceptions;
+  currently only this top-level guide is tracked. Keep credentials and build outputs ignored.
+- [ ] Run and record the Rust backend with the same app.
+- [ ] Record device/iOS/backend versions and exact flows tested, including remote-only
+  activity update/end while backgrounded/locked; distinguish local UI from APNs delivery.
+- [ ] Complete foreground-notification presentation and notification-tap handling;
+  the current app delegate captures APNs registration callbacks only.
+- [ ] Harden backend switching/restart handling, expired registrations, activity-token
+  rotation cleanup, externally ended activities, and activity restoration after relaunch.
+- [ ] Verify denied permissions, disabled Live Activities, wrong environment/topic,
+  invalid tokens, unreachable servers, and ambiguous transport failures.
+- [ ] Add screenshots and a reproducible device acceptance matrix; retain offline
+  contract checks separately from credentialed/device tests.
+- [ ] Extend later with push-to-start and broadcast/channel flows, each with its own
+  capability checks, token/subscription handling, and real-device acceptance tests.
 
 ## Existing standalone examples
 
-The commands below describe the current per-port examples, not the planned demo.
+The commands below describe standalone per-port scripts. For the app-connected
+servers, use the commands in [`servers-notification-apns/README.md`](servers-notification-apns/README.md).
 
 ## Environment variables
 
