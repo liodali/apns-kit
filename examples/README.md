@@ -1,26 +1,26 @@
 # apns-kit examples
 
-Runnable examples for every port. Each one talks to the **real** APNs gateway, so you need your own credentials:
+Runnable examples for every port. The app-connected demo servers support offline mock mode.
+For **real** APNs delivery, you need your own credentials:
 
 - A token-based signing key (`.p8`) from the Apple Developer portal, plus its **Key ID** and your **Team ID**.
 - A device push token (hex) for the app/topic you're sending to.
 
-> **Keep secrets out of git.** The repository `.gitignore` excludes `*.p8`, `*.p12`, `*.key`, `*.pem` and `.env*`,
-> so a key you drop in here (or anywhere in the tree) won't be committed. Never `git add -f` a credential.
-
-## Four notification servers + one SwiftUI app
+## Five notification servers + one SwiftUI app
 
 **Status: implemented demo, with ongoing acceptance work.** The app has been tested
 successfully by the maintainer with the **Go, JavaScript, and Dart** backends.
-Rust's server is implemented, but app/device validation has not been reported yet.
+Rust and Bun TypeScript servers are implemented, but app/device validation has not been reported yet.
 This records a manual app test, not certification of every APNs feature or failure case.
 
 The demo has two sibling examples:
 
 - **`examples/example-app/`** — one simple native SwiftUI iOS app and its Live
-  Activity widget extension, shared by all four backends.
-- **`examples/servers-notification-apns/`** — four interchangeable HTTP servers
-  using the JavaScript, Dart, Go, and Rust apns-kit packages.
+  Activity widget extension, shared by all five backends.
+- **`examples/servers-notification-apns/`** — five interchangeable HTTP servers
+  using the JavaScript, TypeScript (Bun), Dart, Go, and Rust apns-kit packages.
+- **`examples/admin-dashboard/`** — a Bun dashboard to start/stop those servers
+  and send contract requests; TypeScript runs on port 8085 by default.
 
 Use delivery progress to demonstrate standard notifications and Live Activities
 on the Lock Screen / Dynamic Island. The app selects a backend URL; it is not
@@ -37,6 +37,7 @@ examples/
     ├── README.md                     # setup, run commands, troubleshooting
     ├── contract/                     # shared HTTP and ActivityKit payload fixtures
     ├── javascript/                   # plain JavaScript, Node.js / Bun; no TypeScript
+    ├── typescript/                   # Bun HTTP server using the separate ts/ library
     ├── dart/                         # small Dart HTTP server
     ├── go/                           # small Go HTTP server
     └── rust/                         # small Rust HTTP server
@@ -72,7 +73,7 @@ that check, and record the APNs response and observed device behavior separately
 
 ### Scope and constraints
 
-- **Same contract, four backends:** each server imports its local apns-kit package;
+- **Same contract, five backends:** each server imports its local apns-kit package;
   do not implement APNs transport or JWT signing again. Keep dependencies minimal
   and share fixtures, not cross-language implementation code.
 - **Small runnable examples:** no database, accounts, queues, Docker, or hosted
@@ -112,7 +113,7 @@ that check, and record the APNs response and observed device behavior separately
 
 ### Shared demo HTTP contract
 
-All four servers expose these versioned routes. Define identifiers, token kinds,
+All five servers expose these versioned routes. Define identifiers, token kinds,
 validation, JSON errors, and example requests in
 `examples/servers-notification-apns/contract/`; the app implements this same contract.
 
@@ -135,13 +136,13 @@ errors without exposing credentials or full tokens.
 
 ### Implementation and acceptance checklist
 
-- [x] Shared contract and four backend implementations exist.
+- [x] Shared contract and five backend implementations exist.
+- [x] Bun TypeScript server passes typecheck and mock-backed API tests; dashboard integration is tested.
 - [x] SwiftUI app, HTTP client, token registration, and Live Activity widget exist.
 - [x] Maintainer reports successful app testing with Go, JavaScript, and Dart.
 - [x] Go race-enabled and JS/Dart offline backend suites passed during this review.
-- [ ] Track the app/server sources and their READMEs with narrow ignore exceptions;
-  currently only this top-level guide is tracked. Keep credentials and build outputs ignored.
-- [ ] Run and record the Rust backend with the same app.
+- [x] App/server sources and their READMEs are tracked; credentials and build outputs remain ignored.
+- [ ] Run and record the Rust and TypeScript backends with the same app.
 - [ ] Record device/iOS/backend versions and exact flows tested, including remote-only
   activity update/end while backgrounded/locked; distinguish local UI from APNs delivery.
 - [ ] Complete foreground-notification presentation and notification-tap handling;

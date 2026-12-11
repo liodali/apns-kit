@@ -1,0 +1,16 @@
+{
+  "name": "apns-kit-demo-server-typescript",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Bun TypeScript notification server using the local ts/ apns-kit library",
+  "scripts": {
+    "start": "bun index.ts",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/bun": "^1.2.0",
+    "typescript": "^5.6.0"
+  }
+}

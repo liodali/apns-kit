@@ -1,4 +1,4 @@
-// Admin dashboard (Bun): runs the four demo backends and drives the shared
+// Admin dashboard (Bun): runs the five demo backends and drives the shared
 // contract (register / alert / Live Activity update+end) for testing.
 // Run: bun server.js  → http://127.0.0.1:9000
 const here = import.meta.dir;
@@ -10,6 +10,7 @@ const BACKENDS = {
     dart: { dir: `${serversRoot}/dart`, cmd: ["dart", "run", "bin/server.dart"], port: 8082 },
     go: { dir: `${serversRoot}/go`, cmd: ["go", "run", "."], port: 8083 },
     rust: { dir: `${serversRoot}/rust`, cmd: ["cargo", "run"], port: 8084 },
+    typescript: { dir: `${serversRoot}/typescript`, cmd: ["bun", "index.ts"], port: Number(process.env.TYPESCRIPT_PORT || 8085) },
 };
 
 const config = {

@@ -1,6 +1,6 @@
 # Shared demo HTTP contract (v1)
 
-All four backends (JavaScript, Dart, Go, Rust) implement this identical contract so
+All five backends (JavaScript, TypeScript/Bun, Dart, Go, Rust) implement this identical contract so
 the SwiftUI app can switch backends by URL alone. Each server imports its local
 `apns-kit` package for APNs transport and JWT signing — none re-implement them.
 

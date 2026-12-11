@@ -1,6 +1,6 @@
 # apns-kit demo notification servers
 
-Four interchangeable HTTP backends — **JavaScript, Dart, Go, Rust** — that implement
+Five interchangeable HTTP backends — **JavaScript, TypeScript (Bun), Dart, Go, Rust** — that implement
 the same [shared contract](contract/README.md) and import their local `apns-kit`
 package for APNs transport and JWT signing. The SwiftUI app
 ([`../example-app/`](../example-app/)) selects a backend by URL.
@@ -9,7 +9,10 @@ package for APNs transport and JWT signing. The SwiftUI app
 
 - **Go, JavaScript, Dart:** maintainer-reported successful testing with the SwiftUI
   app. The exact device/iOS versions and per-flow results still need recording.
-- **Rust:** implemented; validation with the app has not been reported yet.
+- **Rust and TypeScript:** implemented; validation with the app has not been reported yet.
+- **TypeScript offline validation:** typecheck, 5 mock-backed API tests, and a
+  dashboard subprocess integration test passed. It imports the separate local `ts/`
+  library and serves HTTP with `Bun.serve`; these checks do not prove device delivery.
 - **Offline checks rerun in this review:** JavaScript 5 tests passed; Dart 5 tests
   passed; Go `go test -race ./...` passed. These use mocks and do not prove delivery
   through Apple or widget presentation.
@@ -45,6 +48,9 @@ contract and client wiring, **not** real APNs delivery.
 ```sh
 # JavaScript (Node 18+) — from javascript/
 APNS_MOCK=1 DEMO_SECRET=dev-secret PORT=8080 node index.js
+
+# TypeScript (Bun) — from typescript/; no library build required
+APNS_MOCK=1 DEMO_SECRET=dev-secret PORT=8080 bun index.ts
 
 # Dart — from dart/
 APNS_MOCK=1 DEMO_SECRET=dev-secret PORT=8080 dart run bin/server.dart
@@ -86,6 +92,7 @@ curl -s -X POST localhost:8080/v1/notifications \
 
 ```sh
 cd javascript && node --test            # Node 18+
+cd typescript && bun install && bun run typecheck && bun test
 cd dart       && dart pub get && dart test
 cd go         && go test -race ./...
 cd rust       && cargo test
@@ -105,7 +112,10 @@ example payloads.
 - The Go and Rust mocks gained an additive `AcceptAll` / `accept_all` option (default
   off) so demo mode can accept arbitrary registered tokens; JS and Dart already ship
   an `AcceptAllPushNotificationHandlerFactory`. Strict validation is unchanged.
-- These server folders are currently ignored by the repository's `examples` rule;
-  the tracked top-level examples guide describes the local demo. Narrow that rule
-  before distributing the servers, while keeping credentials, binaries, and local
-  configuration ignored. The `accept_all` enhancement is in the tracked libraries.
+- Server sources are tracked; credentials, dependencies, binaries, and local
+  configuration remain ignored.
+- The TypeScript demo shares the JS demo's synthetic `js/test/fixtures` by default
+  (override with `APNS_MOCK_FIXTURES`). Its APNs transport and JWT signing come from
+  the TypeScript library, not the JavaScript server.
+- The [admin dashboard](../admin-dashboard/) runs all five backends; TypeScript
+  defaults to port 8085 there. Standalone servers default to port 8080.
