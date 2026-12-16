@@ -46,7 +46,11 @@ impl RawServer {
         let certs: Vec<_> = rustls_pemfile::certs(&mut std::io::Cursor::new(cert_pem))
             .collect::<std::result::Result<_, _>>().unwrap();
         let key = rustls_pemfile::private_key(&mut std::io::Cursor::new(key_pem)).unwrap().unwrap();
-        let mut config = rustls::ServerConfig::builder()
+        #[allow(deprecated)]
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let mut config = rustls::ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
             .with_no_client_auth()
             .with_single_cert(certs, key).unwrap();
         config.alpn_protocols = vec![b"h2".to_vec()];

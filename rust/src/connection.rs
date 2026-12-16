@@ -15,6 +15,16 @@ use crate::auth::TokenProvider;
 use crate::error::{Error, Result};
 use crate::notification::{parse_error_body, RawResponse};
 
+/// The ring-backed rustls crypto provider shared by every TLS config in this crate.
+///
+/// `rustls::crypto::ring::default_provider()` is deprecated upstream (it lacks post-quantum
+/// support); we intentionally stay on ring for now, so the single unavoidable call is isolated
+/// here rather than scattered (and re-deprecated) at each config site.
+#[allow(deprecated)]
+pub(crate) fn ring_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    Arc::new(rustls::crypto::ring::default_provider())
+}
+
 /// Options for establishing a connection.
 pub(crate) struct ConnectionOptions {
     pub host: String,

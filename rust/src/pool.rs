@@ -332,7 +332,9 @@ mod tests {
         for cert in rustls_pemfile::certs(&mut cursor) {
             roots.add(cert.unwrap()).unwrap();
         }
-        let mut config = rustls::ClientConfig::builder()
+        let mut config = rustls::ClientConfig::builder_with_provider(crate::connection::ring_provider())
+            .with_safe_default_protocol_versions()
+            .expect("rustls safe default protocol versions")
             .with_root_certificates(roots)
             .with_no_client_auth();
         config.alpn_protocols = vec![b"h2".to_vec()];

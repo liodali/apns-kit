@@ -126,7 +126,9 @@ fn build_server_config(opts: &MockServerOptions) -> Result<ServerConfig> {
         .map_err(|e| crate::error::Error::InvalidArgument(format!("bad server key: {e}")))?
         .ok_or_else(|| crate::error::Error::InvalidArgument("no server key".into()))?;
 
-    let builder = ServerConfig::builder();
+    let builder = ServerConfig::builder_with_provider(crate::connection::ring_provider())
+        .with_safe_default_protocol_versions()
+        .expect("rustls safe default protocol versions");
     let mut config = if opts.request_client_certificate {
         let mut roots = RootCertStore::empty();
         for pem in &opts.client_ca_pem {
@@ -135,7 +137,7 @@ fn build_server_config(opts: &MockServerOptions) -> Result<ServerConfig> {
                 let _ = roots.add(cert);
             }
         }
-        let verifier = WebPkiClientVerifier::builder(Arc::new(roots))
+        let verifier = WebPkiClientVerifier::builder_with_provider(Arc::new(roots), crate::connection::ring_provider())
             .allow_unauthenticated()
             .build()
             .map_err(|e| crate::error::Error::InvalidArgument(format!("client verifier: {e}")))?;

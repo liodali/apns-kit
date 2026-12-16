@@ -281,7 +281,10 @@ fn build_tls_config(opts: &ClientOptions) -> Result<Arc<ClientConfig>> {
         }
     }
 
-    let builder = ClientConfig::builder().with_root_certificates(roots);
+    let builder = ClientConfig::builder_with_provider(crate::connection::ring_provider())
+        .with_safe_default_protocol_versions()
+        .expect("rustls safe default protocol versions")
+        .with_root_certificates(roots);
     let mut config = if let Some(creds) = &opts.client_credentials {
         let mut cert_cursor = std::io::Cursor::new(&creds.certificate_pem);
         let certs: Vec<CertificateDer<'static>> = rustls_pemfile::certs(&mut cert_cursor)
