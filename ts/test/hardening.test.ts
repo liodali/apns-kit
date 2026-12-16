@@ -1,9 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
+import http2 from "node:http2";
 import { ApnsClient, AcquireTimeoutError, OverloadError, RequestCancelledError, ResponseTooLargeError } from "../src";
 import { ApnsConnectionPool } from "../src/pool";
 import type { ApnsConnection } from "../src/connection";
-import { DEVICE_TOKEN, fixture, notification, signingKey, startServer, tokenClient } from "./helpers";
+import { DEVICE_TOKEN, fixture, notification, randomDeviceToken, signingKey, startServer, tokenClient } from "./helpers";
 
 const base = () => ({ host: "localhost", signingKey, trustedServerCertificates: fixture("ca.pem") });
 const build = (overrides: Record<string, unknown>) => new ApnsClient({ ...base(), ...overrides });
@@ -86,25 +87,80 @@ describe("acquisition bounds (hardening parity)", () => {
 });
 
 describe("response body limit (hardening parity)", () => {
-  test("rejects an oversized reply body and reuses the connection", async () => {
-    let count = 0;
+  test("resets only the oversized stream while the peer keeps sending, reusing the same connection", async () => {
+    let streamCount = 0;
+    let keepSending: ReturnType<typeof setInterval> | null = null;
+    let resetCode: number | null | undefined = null;
+    let resolveReset!: () => void;
+    const resetSeen = new Promise<void>((r) => {
+      resolveReset = r;
+    });
+
     const { server, port } = await startServer({
-      rawResponder: (stream) => {
-        count++;
-        if (count === 1) {
+      rawResponder: (stream, headers) => {
+        streamCount++;
+        if (streamCount === 1) {
+          // Observe the client's RST_STREAM on this stream.
+          stream.on("close", () => {
+            resetCode = stream.rstCode;
+            resolveReset();
+          });
+          // Exceed the limit and KEEP sending without END_STREAM.
           stream.respond({ ":status": 200 }, { endStream: false });
           stream.write(Buffer.alloc(64));
-          stream.end();
+          keepSending = setInterval(() => {
+            if (stream.destroyed || stream.closed) {
+              if (keepSending) clearInterval(keepSending);
+              return;
+            }
+            try {
+              stream.write(Buffer.alloc(64));
+            } catch {
+              if (keepSending) clearInterval(keepSending);
+            }
+          }, 20);
         } else {
-          stream.respond({ ":status": 200, "apns-id": randomUUID() }, { endStream: true });
+          stream.respond({ ":status": 200, "apns-id": String(headers["apns-id"] ?? "id") }, { endStream: true });
         }
       },
     });
-    const client = tokenClient(port, { maxResponseBodySize: 5 });
+
+    const counts = { added: 0, removed: 0 };
+    const client = tokenClient(port, {
+      maxResponseBodySize: 5,
+      metricsListener: {
+        handleConnectionAdded: () => counts.added++,
+        handleConnectionRemoved: () => counts.removed++,
+      },
+    });
     try {
-      await expect(client.sendNotification(notification())).rejects.toBeInstanceOf(ResponseTooLargeError);
+      await expect(
+        client.sendNotification(notification({ token: randomDeviceToken() })),
+      ).rejects.toBeInstanceOf(ResponseTooLargeError);
+
+      // The oversized stream must be reset (RST_STREAM CANCEL), not left open.
+      await resetSeen;
+      expect(resetCode as number | null | undefined).toBe(http2.constants.NGHTTP2_CANCEL);
+      if (keepSending) clearInterval(keepSending);
+
+      // The SAME connection survives and serves another request.
       const ok = await client.sendNotification(notification());
       expect(ok.accepted).toBe(true);
+      expect(counts.added).toBe(1);
+      expect(counts.removed).toBe(0);
+      expect(streamCount).toBe(2);
+    } finally {
+      if (keepSending) clearInterval(keepSending);
+      await client.close();
+      await server.shutdown();
+    }
+  });
+
+  test("a non-positive limit falls back to the default", async () => {
+    const { server, port } = await startServer();
+    const client = tokenClient(port, { maxResponseBodySize: 0 });
+    try {
+      expect((await client.sendNotification(notification())).accepted).toBe(true);
     } finally {
       await client.close();
       await server.shutdown();

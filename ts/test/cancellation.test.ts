@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { join } from "node:path";
+import http2 from "node:http2";
 import {
   ApnsClient,
   ApnsChannelManagementClient,
@@ -40,6 +41,59 @@ async function stallServer() {
     },
   });
   return { server, port, nextReceived, release: () => resolveRelease() };
+}
+
+// A stall server for channel-management requests: it signals receipt, observes the client's
+// RST_STREAM CANCEL, and (on release) answers with channel-appropriate replies.
+async function channelStallServer() {
+  let received = 0;
+  let resetCode: number | null | undefined = null;
+  let resolveRelease!: () => void;
+  let resolveReset!: () => void;
+  const release = new Promise<void>((r) => {
+    resolveRelease = r;
+  });
+  const resetSeen = new Promise<void>((r) => {
+    resolveReset = r;
+  });
+  const receiveWaiters: Array<() => void> = [];
+  const nextReceived = () => new Promise<void>((r) => receiveWaiters.push(r));
+  const { server, port } = await startServer({
+    rawResponder: (stream, headers) => {
+      received++;
+      receiveWaiters.shift()?.();
+      stream.on("close", () => {
+        if (stream.rstCode === http2.constants.NGHTTP2_CANCEL) {
+          resetCode = stream.rstCode;
+          resolveReset();
+        }
+      });
+      void release.then(() => {
+        if (stream.destroyed || stream.closed) return;
+        const method = headers[":method"];
+        if (method === "POST") {
+          stream.respond(
+            { ":status": 201, "apns-channel-id": "chan", "apns-request-id": String(headers["apns-request-id"] ?? "req") },
+            { endStream: true },
+          );
+        } else if (method === "DELETE") {
+          stream.respond({ ":status": 204 }, { endStream: true });
+        } else {
+          stream.respond({ ":status": 200 });
+          stream.end(JSON.stringify({ "message-storage-policy": 0, "push-type": "liveactivity", channels: [] }));
+        }
+      });
+    },
+  });
+  return {
+    server,
+    port,
+    nextReceived,
+    release: () => resolveRelease(),
+    received: () => received,
+    resetSeen,
+    resetCode: () => resetCode,
+  };
 }
 
 describe("TS caller-driven cancellation", () => {
@@ -239,6 +293,62 @@ describe("TS channel-management cancellation", () => {
     const postErr = await pending.catch((e) => e);
     expect(postErr).toBeInstanceOf(RequestCancelledError);
     expect(postErr.deliveryUnknown).toBe(true);
+    await client.close();
+    await server.shutdown();
+  });
+
+  test("cancelling a queued channel operation (stream cap full) is not delivery-unknown", async () => {
+    const { server, port, nextReceived, release, received } = await channelStallServer();
+    const client = new ApnsChannelManagementClient(clientOpts(port, { maxConcurrentStreams: 1 }));
+    const recv = nextReceived();
+    const first = client.createChannel("com.example.app", { messageStoragePolicy: 0 });
+    first.catch(() => {});
+    await recv; // first holds the only stream slot
+    const controller = new AbortController();
+    const second = client.readChannel("com.example.app", "chan", { signal: controller.signal });
+    second.catch(() => {});
+    for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r));
+    expect(received()).toBe(1); // second queued, not submitted
+    controller.abort();
+    const err = await second.catch((e) => e);
+    expect(err).toBeInstanceOf(RequestCancelledError);
+    expect(err.deliveryUnknown).toBe(false);
+    release();
+    expect((await first).channelId).toBe("chan");
+    await client.close();
+    await server.shutdown();
+  });
+
+  test("cancelling a submitted channel operation resets only its stream and reuses the connection", async () => {
+    const { server, port, nextReceived, release, received, resetSeen, resetCode } = await channelStallServer();
+    const counts = { added: 0, removed: 0 };
+    const client = new ApnsChannelManagementClient(
+      clientOpts(port, {
+        metricsListener: {
+          handleConnectionAdded: () => counts.added++,
+          handleConnectionRemoved: () => counts.removed++,
+        } as ApnsClientMetricsListener,
+      }),
+    );
+    const controller = new AbortController();
+    const recv = nextReceived();
+    const pending = client.createChannel("com.example.app", { messageStoragePolicy: 0, signal: controller.signal });
+    pending.catch(() => {});
+    await recv; // submitted
+    controller.abort();
+    const err = await pending.catch((e) => e);
+    expect(err).toBeInstanceOf(RequestCancelledError);
+    expect(err.deliveryUnknown).toBe(true);
+    // The cancelled stream must be reset (RST_STREAM CANCEL), not left open.
+    await resetSeen;
+    expect(resetCode()).toBe(http2.constants.NGHTTP2_CANCEL);
+    release();
+    // The SAME connection survives and serves another channel operation.
+    const created = await client.createChannel("com.example.app", { messageStoragePolicy: 0 });
+    expect(created.channelId).toBe("chan");
+    expect(counts.added).toBe(1);
+    expect(counts.removed).toBe(0);
+    expect(received()).toBe(2);
     await client.close();
     await server.shutdown();
   });

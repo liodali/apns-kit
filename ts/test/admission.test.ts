@@ -34,33 +34,42 @@ async function peakServer() {
       active++;
       peak = Math.max(peak, active);
       received++;
+      // Track the real stream lifetime: a slot frees only when the stream closes,
+      // not when we schedule its response.
+      stream.on("close", () => {
+        active--;
+      });
       for (const w of targetWaiters.splice(0)) {
         if (received >= w.n) w.r();
         else targetWaiters.push(w);
       }
       void release.then(() => {
-        active--;
         if (!stream.destroyed && !stream.closed) {
           stream.respond({ ":status": 200, "apns-id": String(headers["apns-id"] ?? "id") }, { endStream: true });
         }
       });
     },
   });
-  return { server, port, waitReceived, release: () => resolveRelease(), peak: () => peak };
+  return { server, port, waitReceived, release: () => resolveRelease(), peak: () => peak, received: () => received };
 }
 
 describe("TS peak admission and cleanup", () => {
-  test("peak concurrent streams never exceed the cap under many requests", async () => {
-    const { server, port, waitReceived, release, peak } = await peakServer();
+  test("peak concurrent streams never exceed the cap; excess stays queued while held", async () => {
+    const { server, port, waitReceived, release, peak, received } = await peakServer();
     const client = new ApnsClient(clientOpts(port, { concurrentConnections: 1, maxConcurrentStreams: 2 }));
     const futures = Array.from({ length: 10 }, () => client.sendNotification(notif()));
     futures.forEach((f) => f.catch(() => {}));
     await waitReceived(2); // cap reached
+    // Drain pending I/O so any incorrectly submitted excess would have arrived. With the
+    // cap enforced, the other eight acquisitions stay queued and never reach the server.
+    for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r));
+    expect(received()).toBe(2);
     expect(peak()).toBeLessThanOrEqual(2);
     release();
     const results = await Promise.all(futures);
     expect(results.every((r) => r.accepted)).toBe(true);
     expect(peak()).toBeLessThanOrEqual(2);
+    expect(received()).toBe(10);
     await client.close();
     await server.shutdown();
   });
