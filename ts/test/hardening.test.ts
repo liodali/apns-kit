@@ -131,11 +131,21 @@ describe("caller cancellation (hardening parity)", () => {
   });
 
   test("post-submission abort is delivery-unknown", async () => {
-    const { server, port } = await startServer({ rawResponder: () => { /* stall: never respond */ } });
+    let resolveReceived!: () => void;
+    const received = new Promise<void>((r) => {
+      resolveReceived = r;
+    });
+    const { server, port } = await startServer({
+      rawResponder: () => {
+        resolveReceived(); // signal receipt; stall (never respond)
+      },
+    });
     const client = tokenClient(port);
     const controller = new AbortController();
     const pending = client.sendNotification(notification(), { signal: controller.signal });
-    setTimeout(() => controller.abort(), 50);
+    pending.catch(() => {});
+    await received; // deterministically submitted, no guessed delay
+    controller.abort();
     try {
       const err = await pending.then(() => null, (e) => e);
       expect(err).toBeInstanceOf(RequestCancelledError);

@@ -66,7 +66,7 @@ function defaultPortFor(host: string): number {
   return 443;
 }
 
-function appPath(bundleId: string, resource: "channels" | "all-channels"): string {
+export function appPath(bundleId: string, resource: "channels" | "all-channels"): string {
   if (!bundleId || bundleId.includes("/")) {
     throw new TypeError(`Invalid bundle ID: ${bundleId}`);
   }
